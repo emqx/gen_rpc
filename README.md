@@ -154,7 +154,7 @@ and pass them as the node list in the multi-node function.
 
 - `rpc_module_list`: The list of modules that are going to be blacklisted or whitelisted.
 
-- `authentication_timeout`: Default timeout for the authentication state of an incoming connection in **milliseconds**.
+- `authentication_timeout`: Timeout in **milliseconds** for the incoming TLS handshake and for authentication reads. Each uses the configured timeout separately.
   Used to protect against half-open connections in a DoS attack.
 
 - `connect_timeout`: Default timeout for the initial node-to-node connection in **milliseconds**.
