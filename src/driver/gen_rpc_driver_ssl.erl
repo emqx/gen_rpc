@@ -85,6 +85,8 @@ accept(ListenSocket) ->
 transport_accept(Socket) ->
     try ssl:transport_accept(Socket, infinity)
     catch
+        %% OTP can raise badmatch when looking up the accepted socket's local port.
+        %% Let the listener handle this like other accept errors.
         error:_ -> {error, transport_accept}
     end.
 
