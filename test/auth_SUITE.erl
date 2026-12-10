@@ -163,6 +163,7 @@ retry_accept(_Config) ->
     meck:new(ssl, [passthrough]),
     meck:expect(ssl, transport_accept, 2,
         meck:seq([
+            meck:raise(error, unexpected_transport_error),
             meck:exec(fun(_, _) ->
                 Test ! {accept, self()},
                 {error, econnaborted}
@@ -171,6 +172,7 @@ retry_accept(_Config) ->
             meck:val({error, emfile}),
             meck:passthrough()
         ])),
+    ?assertEqual({error, transport_accept}, gen_rpc_driver_ssl:transport_accept(mock_socket)),
     ok = gen_rpc_test_helper:start_master(ssl),
     ok = gen_rpc_test_helper:start_slave(ssl),
     receive
