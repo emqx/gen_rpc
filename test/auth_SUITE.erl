@@ -49,7 +49,8 @@ groups() ->
           {[], []},
           ?MODULE:module_info(exports)),
     CompatGroups = [{OldTag, [], Compat} || OldTag <- old_tags()],
-    [{tcp, [], Regular ++ CompatGroups}, {ssl, [], Regular ++ CompatGroups}].
+    SSL = [handshake_in_acceptor, handshake_timeout, retry_accept, closed_listener],
+    [{tcp, [], Regular ++ CompatGroups}, {ssl, [], SSL ++ Regular ++ CompatGroups}].
 
 init_per_suite(Config) ->
     Config.
@@ -98,6 +99,105 @@ end_per_testcase(_Testcase, Config) ->
 %%% Test cases
 %%% ===================================================
 %% Test main functions
+
+%% Hold one handshake at the SSL boundary while a second RPC completes.
+handshake_in_acceptor(_Config) ->
+    Test = self(),
+    meck:new(ssl, [passthrough]),
+    meck:expect(ssl, handshake, 2,
+        meck:seq([
+            meck:exec(fun(_Socket, Timeout) ->
+                Test ! {handshake, self(), Timeout},
+                receive finish -> {error, timeout} end
+            end),
+            meck:passthrough()
+        ])),
+    ok = gen_rpc_test_helper:start_master(ssl),
+    ok = gen_rpc_test_helper:start_slave(ssl),
+    ok = application:set_env(?APP, connect_timeout, 10000),
+    Timeout = 2000,
+    ok = application:set_env(?APP, authentication_timeout, Timeout),
+    Server = whereis(gen_rpc_server_ssl),
+    spawn_link(fun() ->
+        Test ! {connect, gen_rpc_driver_ssl:connect(?MASTER, ?MASTER_PORT)}
+    end),
+    receive
+        {handshake, Acceptor, Timeout} ->
+            Ref = monitor(process, Acceptor),
+            try
+                ?assertNotEqual(Server, Acceptor),
+                ?assertEqual(?MASTER, rpc:call(?SLAVE, gen_rpc, call, [?MASTER, erlang, node, []]))
+            after
+                Acceptor ! finish
+            end,
+            receive {'DOWN', Ref, process, Acceptor, Reason} -> ?assertEqual(normal, Reason) end
+    after 2000 ->
+        ct:fail(missing_acceptor_handshake)
+    end,
+    receive {connect, Result} -> ?assertEqual({error, {badtcp, closed}}, Result) end,
+    ?assertEqual(Server, whereis(gen_rpc_server_ssl)).
+
+%% Exercise the deadline on a private pair of sockets.
+handshake_timeout(_Config) ->
+    ok = gen_rpc_test_helper:start_master(ssl),
+    ok = application:set_env(?APP, authentication_timeout, 100),
+    {ok, Listen} = raw_listen(ssl, 0),
+    {ok, {_, Port}} = ssl:sockname(Listen),
+    {ok, Client} = raw_connect(tcp, Port),
+    try
+        {ok, Socket} = ssl:transport_accept(Listen, 1000),
+        {ok, Peer} = ssl:peername(Socket),
+        {ok, Acceptor} = gen_rpc_acceptor_sup:start_child(ssl, Peer),
+        Ref = monitor(process, Acceptor),
+        ok = ssl:controlling_process(Socket, Acceptor),
+        ok = gen_rpc_acceptor:accept_socket(Acceptor, Socket),
+        ?assertEqual({error, closed}, gen_tcp:recv(Client, 0, 2000)),
+        receive {'DOWN', Ref, process, Acceptor, Reason} -> ?assertEqual(normal, Reason) end
+    after
+        gen_tcp:close(Client),
+        ssl:close(Listen)
+    end.
+
+retry_accept(_Config) ->
+    Test = self(),
+    meck:new(ssl, [passthrough]),
+    meck:expect(ssl, transport_accept, 2,
+        meck:seq([
+            meck:exec(fun(_, _) ->
+                Test ! {accept, self()},
+                {error, econnaborted}
+            end),
+            meck:val({error, closed}),
+            meck:val({error, emfile}),
+            meck:passthrough()
+        ])),
+    ok = gen_rpc_test_helper:start_master(ssl),
+    ok = gen_rpc_test_helper:start_slave(ssl),
+    receive
+        {accept, Server} ->
+            ?assertEqual(?MASTER, rpc:call(?SLAVE, gen_rpc, call, [?MASTER, erlang, node, []])),
+            ?assertEqual(Server, whereis(gen_rpc_server_ssl))
+    end.
+
+closed_listener(_Config) ->
+    Test = self(),
+    meck:new(ssl, [passthrough]),
+    meck:expect(ssl, transport_accept, 2,
+        meck:seq([
+            meck:exec(fun(ListenSocket, Timeout) ->
+                Test ! {accept, self()},
+                ok = ssl:close(ListenSocket),
+                meck:passthrough([ListenSocket, Timeout])
+            end),
+            meck:passthrough()
+        ])),
+    ok = gen_rpc_test_helper:start_master(ssl),
+    ok = gen_rpc_test_helper:start_slave(ssl),
+    receive
+        {accept, OldServer} ->
+            ?assertEqual(?MASTER, rpc:call(?SLAVE, gen_rpc, call, [?MASTER, erlang, node, []])),
+            ?assertNotEqual(OldServer, whereis(gen_rpc_server_ssl))
+    end.
 
 %% Check normal flow:
 t_challenge_response_ok(Config) ->
