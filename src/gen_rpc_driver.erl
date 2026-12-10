@@ -11,7 +11,9 @@
 
 -callback listen(inet:port_number()) -> {ok, term()} | {error, term()}.
 
--callback accept(term()) -> {ok, inet:socket() | ssl:sslsocket()} | {error, term()}.
+-callback transport_accept(term()) -> {ok, inet:socket() | ssl:sslsocket()} | {error, term()}.
+
+-callback handshake(term(), timeout()) -> {ok, term()} | {error, term()}.
 
 %% Called by rpc client which should receive replies ASAP.
 -callback activate_socket(term()) -> ok | {error, term()}.
@@ -24,6 +26,8 @@
 -callback send(term(), binary()) -> ok | {error, term()}.
 
 -callback close(term()) -> ok | {error, _}.
+
+-callback getstat(term(), [inet:stat_option()]) -> {ok, list()} | {error, term()}.
 
 -callback get_peer(term()) -> {inet:ip4_address(), inet:port_number()}.
 

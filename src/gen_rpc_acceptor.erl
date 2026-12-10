@@ -38,7 +38,7 @@
 -dialyzer([{no_return, [call_middleman/3]}]).
 
 %%% Server functions
--export([start_link/2, set_socket/2, stop/1]).
+-export([start_link/2, set_socket/2, accept_socket/2, stop/1]).
 
 %% gen_statem callbacks
 -export([init/1, handle_event/4, callback_mode/0, terminate/3, code_change/4]).
@@ -64,9 +64,14 @@ stop(Pid) when is_pid(Pid) ->
 %%% ===================================================
 %%% Server functions
 %%% ===================================================
+%% Handoff from a listener that already negotiated the socket.
 -spec set_socket(pid(), gen_tcp:socket()) -> ok.
 set_socket(Pid, Socket) when is_pid(Pid) ->
     gen_statem:call(Pid, {socket_ready,Socket}, infinity).
+
+-spec accept_socket(pid(), gen_tcp:socket() | ssl:sslsocket()) -> ok.
+accept_socket(Pid, Socket) ->
+    gen_statem:cast(Pid, {transport_ready, Socket}).
 
 %%% ===================================================
 %%% Behaviour callbacks
@@ -87,16 +92,18 @@ init({Driver, Peer}) ->
 callback_mode() ->
     state_functions.
 
-waiting_for_socket({call,From}, {socket_ready,Socket}, #state{driver_mod=DriverMod, peer=_Peer} = State) ->
-    ok = DriverMod:set_acceptor_opts(Socket),
-    % Now we own the socket
-    ?tp(gen_rpc_acquiring_socket_ownership,
-        #{ driver    => DriverMod
-         , socket    => gen_rpc_helper:socket_to_string(Socket)
-         , peer      => gen_rpc_helper:peer_to_string(_Peer)
-         }),
+waiting_for_socket(cast, {transport_ready, Socket}, #state{driver_mod=DriverMod} = State) ->
+    case DriverMod:handshake(Socket, gen_rpc_helper:get_authentication_timeout()) of
+        {ok, ReadySocket} ->
+            socket_ready(ReadySocket, State);
+        {error, Reason} ->
+            ?log(debug, "handshake_failed", #{peer => State#state.peer, reason => Reason}),
+            _ = DriverMod:close(Socket),
+            {stop, normal, State}
+    end;
+waiting_for_socket({call,From}, {socket_ready,Socket}, State) ->
     ok = gen_statem:reply(From, ok),
-    wait_for_auth(State#state{socket = Socket}).
+    socket_ready(Socket, State).
 
 waiting_for_data(info, {Passive, Socket},
                  #state{socket=Socket, driver_mod=DriverMod}) when Passive =:= tcp_passive orelse Passive =:= ssl_passive ->
@@ -247,6 +254,16 @@ code_change(_OldVsn, StateName, State, _Extra) ->
 %%% Private functions
 %%% ===================================================
 
+
+socket_ready(Socket, #state{driver_mod=DriverMod, peer=_Peer} = State) ->
+    ok = DriverMod:set_acceptor_opts(Socket),
+    % Now we own the socket
+    ?tp(gen_rpc_acquiring_socket_ownership,
+        #{ driver    => DriverMod
+         , socket    => gen_rpc_helper:socket_to_string(Socket)
+         , peer      => gen_rpc_helper:peer_to_string(_Peer)
+         }),
+    wait_for_auth(State#state{socket = Socket}).
 
 wait_for_auth(#state{socket=Socket, driver=Driver, driver_mod=DriverMod, peer=Peer} = State) ->
     case gen_rpc_auth:authenticate_client(DriverMod, Socket, Peer) of

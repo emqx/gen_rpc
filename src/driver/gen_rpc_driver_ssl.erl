@@ -30,6 +30,8 @@
 -export([connect/2,
          listen/1,
          accept/1,
+         transport_accept/1,
+         handshake/2,
          get_peer/1,
          send/2,
          send_async/2,
@@ -71,13 +73,28 @@ listen(Port) when is_integer(Port) ->
     ssl:listen(Port, SslOpts ++ gen_rpc_helper:get_user_tcp_opts(listen)
         ++ gen_rpc_helper:get_listen_ip_config()).
 
+%% A listener running the previous code expects a negotiated socket.
 -spec accept(ssl:sslsocket()) -> {ok, ssl:sslsocket()} | {error, term()}.
-accept(Socket) when is_tuple(Socket) ->
-    {ok, TSocket} = ssl:transport_accept(Socket, infinity),
-    case ssl:handshake(TSocket) of
-        {ok, SslSocket} ->
-            {ok, SslSocket};
+accept(ListenSocket) ->
+    case transport_accept(ListenSocket) of
+        {ok, Socket} -> handshake(Socket, gen_rpc_helper:get_authentication_timeout());
         Error -> Error
+    end.
+
+-spec transport_accept(ssl:sslsocket()) -> {ok, ssl:sslsocket()} | {error, term()}.
+transport_accept(Socket) ->
+    try ssl:transport_accept(Socket, infinity)
+    catch
+        %% OTP can raise badmatch when looking up the accepted socket's local port.
+        %% Let the listener handle this like other accept errors.
+        error:_ -> {error, transport_accept}
+    end.
+
+-spec handshake(ssl:sslsocket(), timeout()) -> {ok, ssl:sslsocket()} | {error, term()}.
+handshake(Socket, Timeout) ->
+    case ssl:handshake(Socket, Timeout) of
+        {ok, _, _Extensions} -> {error, incomplete_handshake};
+        Result -> Result
     end.
 
 -spec send(ssl:sslsocket(), iodata()) -> ok | {error, term()}.
