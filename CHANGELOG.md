@@ -2,6 +2,10 @@
 
 Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
+## 4.0.5
+
+- Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.
+
 ## 4.0.4
 
 - Build and parse authentication packets in a new module, `gen_rpc_auth_proto`, in place of `term_to_binary/1` and `binary_to_term/2`. It accepts only the terms that these packets are made of: atoms, binaries and small tuples. The packet format does not change.
@@ -34,6 +38,10 @@ Below is a non-exhaustive list of changes between `gen_rpc` versions.
     still contains pre-3.0.0 nodes must upgrade them to a 3.x release before upgrading
     to 4.0.0.
 
+## 3.6.5
+
+- Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.
+
 ## 3.6.4
 
 - Decode authentication packets with a dedicated decoder. It accepts only the terms that these packets are made of: atoms, binaries, strings and small tuples. The packet format does not change.
@@ -57,6 +65,10 @@ Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
 - Support compression when serializing Erlang term to binary.
 - Add `gen_rpc:check_server_ports_available/0` to help checking if `Address:Port` is in use.
+
+## 3.5.5
+
+- Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.
 
 ## 3.5.4
 
