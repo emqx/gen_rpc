@@ -85,7 +85,7 @@ accept(ListenSocket) ->
 transport_accept(Socket) ->
     try ssl:transport_accept(Socket, infinity)
     catch
-        error:{badmatch, {error, Reason}} -> {error, Reason}
+        error:_ -> {error, transport_accept}
     end.
 
 -spec handshake(ssl:sslsocket(), timeout()) -> {ok, ssl:sslsocket()} | {error, term()}.
