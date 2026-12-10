@@ -2,6 +2,10 @@
 
 Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
+## 3.5.5
+
+- Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.
+
 ## 3.5.4
 
 - Decode authentication packets with a dedicated decoder. It accepts only the terms that these packets are made of: atoms, binaries, strings and small tuples. The packet format does not change.

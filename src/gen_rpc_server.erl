@@ -76,23 +76,17 @@ callback_mode() ->
     state_functions.
 
 waiting_for_connection(internal, accept, #state{socket=ListSock, driver=Driver, driver_mod=DriverMod} = State) ->
-    case DriverMod:accept(ListSock) of
+    case DriverMod:transport_accept(ListSock) of
         {ok, AccSock} ->
-            %% `gen_rpc_server' is a main process, it should never
-            %% crash due to client misbehavior. So we wrap everything
-            %% in try/catch.
             try
                 Peer = DriverMod:get_peer(AccSock),
+                ok = DriverMod:copy_sock_opts(ListSock, AccSock),
                 {ok, AccPid} = gen_rpc_acceptor_sup:start_child(Driver, Peer),
-                case DriverMod:copy_sock_opts(ListSock, AccSock) of
-                    ok -> ok;
-                    {error, Reason} -> exit({set_sock_opt, Reason})
-                end,
-                ok = DriverMod:set_controlling_process(AccSock, AccPid),
-                ok = gen_rpc_acceptor:set_socket(AccPid, AccSock)
+                handoff_socket(DriverMod, AccSock, AccPid)
             catch
                 EC:Err:Stack ->
-                    ?log(warning, "failed_to_accept",
+                    _ = DriverMod:close(AccSock),
+                    ?log(debug, "failed_to_accept",
                          #{driver => Driver,
                            error_class => EC,
                            error => Err,
@@ -100,13 +94,10 @@ waiting_for_connection(internal, accept, #state{socket=ListSock, driver=Driver, 
             end,
             {keep_state_and_data, {next_event,internal,accept}};
         {error, Reason} ->
-            ?log(error, "socket_error_event",
-                 #{driver => Driver,
-                   socket => gen_rpc_helper:socket_to_string(ListSock),
-                   event => Reason,
-                   action => stopping}),
-            {stop, {socket_error, Reason}, State}
-    end.
+            handle_accept_error(Reason, State)
+    end;
+waiting_for_connection(state_timeout, accept, State) ->
+    waiting_for_connection(internal, accept, State).
 
 handle_event(EventType, Event, StateName, #state{socket=Socket, driver=Driver} = State) ->
     ?log(error, "unknown_event",
@@ -126,6 +117,33 @@ code_change(_OldVsn, StateName, State, _Extra) ->
 %%% ===================================================
 %%% Private functions
 %%% ===================================================
+
+handoff_socket(DriverMod, Socket, Acceptor) ->
+    try
+        ok = DriverMod:set_controlling_process(Socket, Acceptor),
+        gen_rpc_acceptor:accept_socket(Acceptor, Socket)
+    catch
+        Class:Reason:Stack ->
+            ok = gen_rpc_acceptor:stop(Acceptor),
+            erlang:raise(Class, Reason, Stack)
+    end.
+
+handle_accept_error(Reason, #state{socket=ListSock, driver_mod=DriverMod, driver=Driver} = State) ->
+    %% SSL can return an error on the accepted socket or the listen socket.
+    case DriverMod:getstat(ListSock, [recv_cnt]) of
+        {error, E} when E =:= einval; E =:= closed; E =:= ebadf; E =:= enotsock ->
+            ?log(error, "socket_error_event", #{driver => Driver, event => E, action => stopping}),
+            {stop, {socket_error, E}, State};
+        _ ->
+            ?log(debug, "retry_accept", #{driver => Driver, reason => Reason}),
+            retry_accept(Reason)
+    end.
+
+retry_accept(Reason) when Reason =:= emfile; Reason =:= enfile;
+                          Reason =:= enobufs; Reason =:= enomem ->
+    {keep_state_and_data, {state_timeout, 100, accept}};
+retry_accept(_Reason) ->
+    {keep_state_and_data, {next_event,internal,accept}}.
 
 -spec make_process_name(atom()) -> atom().
 make_process_name(Driver) when is_atom(Driver) ->

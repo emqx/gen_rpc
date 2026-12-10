@@ -28,6 +28,8 @@
 -export([connect/2,
         listen/1,
         accept/1,
+        transport_accept/1,
+        handshake/2,
         get_peer/1,
         send/2,
         send_async/2,
@@ -69,7 +71,15 @@ listen(Port) when is_integer(Port) ->
 
 -spec accept(port()) -> {ok, inet:socket()} | {error, term()}.
 accept(Socket) when is_port(Socket) ->
+    transport_accept(Socket).
+
+-spec transport_accept(port()) -> {ok, inet:socket()} | {error, term()}.
+transport_accept(Socket) ->
     gen_tcp:accept(Socket, infinity).
+
+-spec handshake(port(), timeout()) -> {ok, port()}.
+handshake(Socket, _Timeout) ->
+    {ok, Socket}.
 
 -spec activate_socket(port()) -> ok | {error, inet:posix()}.
 activate_socket(Socket) when is_port(Socket) ->
