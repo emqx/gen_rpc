@@ -110,6 +110,20 @@ connection_refused(Config) ->
     {ok, _} = rpc:call(?SLAVE, application, ensure_all_started, [?APP]),
     ?assertEqual(?SLAVE, gen_rpc:call(?SLAVE, erlang, node, [])).
 
+legacy_client_start_after_upgrade(_Config) ->
+    ok = rpc:call(?SLAVE, application, stop, [?APP]),
+    %% A 3.0.6 start_link/1 can reach the new init/1 after registering the client.
+    Targets = [?SLAVE, {?SLAVE, 1}],
+    lists:foreach(
+      fun(Target) ->
+              Name = {via, gen_rpc_registry, {client, Target}},
+              ?assertEqual({error, {badrpc, econnrefused}},
+                           gen_server:start(Name, gen_rpc_client, {Target}, [])),
+              ?assertEqual(undefined, gen_rpc_client:where_is(Target))
+      end, Targets),
+    {ok, _} = rpc:call(?SLAVE, application, ensure_all_started, [?APP]),
+    lists:foreach(fun(Target) -> ?assertEqual(?SLAVE, gen_rpc:call(Target, erlang, node, [])) end, Targets).
+
 call_mfa_undef(_Config) ->
     {badrpc, {'EXIT', {undef,[{os,timestamp_undef,_,_},_]}}} = gen_rpc:call(?SLAVE, os, timestamp_undef).
 

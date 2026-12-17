@@ -69,7 +69,7 @@
 -spec start_link(node_or_tuple()) -> gen_server:startlink_ret().
 start_link(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
     Name = {via, gen_rpc_registry, ?NAME(NodeOrTuple)},
-    case gen_server:start_link(Name, ?MODULE, {NodeOrTuple}, []) of
+    case gen_server:start_link(Name, ?MODULE, {NodeOrTuple, report_connect_failure}, []) of
         {error, {shutdown, {connect_failed, Node, Driver, Port, Reason}}} ->
             maybe_log_connect_failure(Node, Driver, Port, Reason),
             {error, {badrpc, Reason}};
@@ -244,12 +244,12 @@ where_is(NodeOrTuple) ->
 %%% ===================================================
 %%% Behaviour callbacks
 %%% ===================================================
-%% If we're called with a key, remove it, the key is only relevant
-%% at the process name level
-init({{Node,_Key}}) ->
-    init({Node});
-
-init({Node}) ->
+%% A pre-upgrade start_link/1 expects init/1 to return the final badrpc reason.
+init({NodeOrTuple}) ->
+    init({NodeOrTuple, legacy});
+init({{Node, _Key}, StartMode}) ->
+    init({Node, StartMode});
+init({Node, StartMode}) ->
     ok = gen_rpc_helper:set_optimal_process_flags(),
     case gen_rpc_helper:get_client_config_per_node(Node) of
         {error, Reason} ->
@@ -280,6 +280,8 @@ init({Node}) ->
                 {error, ReasonTuple} ->
                     ?log(error, "event=client_authentication_failed driver=~s reason=\"~p\"", [Driver, ReasonTuple]),
                     {stop, ReasonTuple};
+                {unreachable, Reason} when StartMode =:= legacy ->
+                    {stop, {badrpc, Reason}};
                 {unreachable, Reason} ->
                     %% Avoid a crash report for each failed connection attempt.
                     {stop, {shutdown, {connect_failed, Node, Driver, Port, Reason}}}
