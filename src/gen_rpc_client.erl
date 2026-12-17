@@ -23,7 +23,12 @@
 %%% Include helpful guard macros
 -include("types.hrl").
 
+-ifdef(TEST).
+-include_lib("eunit/include/eunit.hrl").
+-endif.
+
 -define(NAME(NODE_OR_TUPLE), {client, NODE_OR_TUPLE}).
+-define(CONNECT_LOG_INTERVAL, 10000).
 
 %%% Local state
 -record(state, {socket :: port(),
@@ -63,7 +68,14 @@
 %%% ===================================================
 -spec start_link(node_or_tuple()) -> gen_server:startlink_ret().
 start_link(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
-    gen_server:start_link({via, gen_rpc_registry, ?NAME(NodeOrTuple)}, ?MODULE, {NodeOrTuple}, []).
+    Name = {via, gen_rpc_registry, ?NAME(NodeOrTuple)},
+    case gen_server:start_link(Name, ?MODULE, {NodeOrTuple}, []) of
+        {error, {shutdown, {connect_failed, Node, Driver, Port, Reason}}} ->
+            maybe_log_connect_failure(Node, Driver, Port, Reason),
+            {error, {badrpc, Reason}};
+        Result ->
+            Result
+    end.
 
 -spec stop(node_or_tuple()) -> ok.
 stop(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
@@ -245,7 +257,7 @@ init({Node}) ->
             {stop, {badrpc, {external_source_error, Reason}}};
         {Driver, Port} ->
             {DriverMod, DriverClosed, DriverError} = gen_rpc_helper:get_client_driver_options(Driver),
-            ?log(info, "event=initializing_client driver=~s node=\"~s\" port=~B", [Driver, Node, Port]),
+            ?log(debug, "event=initializing_client driver=~s node=\"~s\" port=~B", [Driver, Node, Port]),
             case gen_rpc_auth:connect_with_auth(DriverMod, Node, Port) of
                 {ok, Socket} ->
                     Interval = application:get_env(?APP, keepalive_interval, 60), % 60s
@@ -269,9 +281,8 @@ init({Node}) ->
                     ?log(error, "event=client_authentication_failed driver=~s reason=\"~p\"", [Driver, ReasonTuple]),
                     {stop, ReasonTuple};
                 {unreachable, Reason} ->
-                    %% This should be badtcp but to conform with
-                    %% the RPC library we return badrpc
-                    {stop, {badrpc, Reason}}
+                    %% Avoid a crash report for each failed connection attempt.
+                    {stop, {shutdown, {connect_failed, Node, Driver, Port, Reason}}}
             end
     end.
 
@@ -484,7 +495,7 @@ handoff(NodeOrTuple, Cast, SendTimeout) ->
                         }),
     case gen_rpc_registry:whereis_name(PidName) of
         undefined ->
-            ?tp(info, gen_rpc_client_process_not_found, #{target => NodeOrTuple}),
+            ?tp(debug, gen_rpc_client_process_not_found, #{target => NodeOrTuple}),
             case gen_rpc_dispatcher:start_client(NodeOrTuple) of
                 {ok, NewPid} ->
                     %% We take care of CALL inside the gen_server
@@ -506,7 +517,7 @@ async_call_worker(NodeOrTuple, M, F, A, Ref) ->
     PidName = ?NAME(NodeOrTuple),
     SrvPid = case gen_rpc_registry:whereis_name(PidName) of
         undefined ->
-            ?log(info, "event=client_process_not_found target=\"~p\" action=spawning_client", [NodeOrTuple]),
+            ?log(debug, "event=client_process_not_found target=\"~p\" action=spawning_client", [NodeOrTuple]),
             case gen_rpc_dispatcher:start_client(NodeOrTuple) of
                 {ok, NewPid} ->
                     ok = gen_server:cast(NewPid, {{async_call,M,F,A}, self(), Ref}),
@@ -594,14 +605,52 @@ drain_cast(N, CastReqs) ->
         lists:reverse(CastReqs)
     end.
 
+%% start_link runs in the client supervisor, so all connection keys share one log window.
+maybe_log_connect_failure(Node, Driver, Port, Reason) ->
+    %% Report structured TLS errors in full and keep them out of the supervisor dictionary.
+    Key = {Node, Driver, Port, Reason},
+    case not is_atom(Reason) orelse first_connect_failure(Key, erlang:monotonic_time(millisecond)) of
+        true ->
+            ?log(error, "event=connect_to_remote_server peer=\"~s\" driver=~s port=~B result=failure reason=\"~p\"",
+                 [Node, Driver, Port, Reason]);
+        false ->
+            ok
+    end.
+
+first_connect_failure(Key, Now) ->
+    Window = {?MODULE, connect_failures},
+    case get(Window) of
+        {Until, #{Key := _}} when Now < Until ->
+            false;
+        {Until, Seen} when Now < Until ->
+            put(Window, {Until, Seen#{Key => true}}),
+            true;
+        _ ->
+            put(Window, {Now + ?CONNECT_LOG_INTERVAL, #{Key => true}}),
+            true
+    end.
+
 -spec maybe_start_client(node_or_tuple()) -> {ok, pid()} | {error, any()}.
 maybe_start_client(NodeOrTuple) ->
     %% Create a unique name for the client because we register as such
     PidName = ?NAME(NodeOrTuple),
     case gen_rpc_registry:whereis_name(PidName) of
         undefined ->
-            ?log(info, "event=client_process_not_found target=\"~p\" action=spawning_client", [NodeOrTuple]),
+            ?log(debug, "event=client_process_not_found target=\"~p\" action=spawning_client", [NodeOrTuple]),
             gen_rpc_dispatcher:start_client(NodeOrTuple);
         Pid ->
             {ok, Pid}
     end.
+
+-ifdef(TEST).
+
+connect_failure_log_window_test() ->
+    Key = {node(), tcp, 5369, econnrefused},
+    Other = {node(), tcp, 5370, econnrefused},
+    ?assert(first_connect_failure(Key, 0)),
+    ?assert(first_connect_failure(Other, 1)),
+    ?assertNot(first_connect_failure(Key, ?CONNECT_LOG_INTERVAL - 1)),
+    ?assert(first_connect_failure(Key, ?CONNECT_LOG_INTERVAL)),
+    ?assertNot(first_connect_failure(Key, ?CONNECT_LOG_INTERVAL)).
+
+-endif.

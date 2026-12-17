@@ -76,6 +76,40 @@ end_per_testcase(_Testcase, Config) ->
 call(_Config) ->
     {_Mega, _Sec, _Micro} = gen_rpc:call(?SLAVE, os, timestamp).
 
+connection_refused(Config) ->
+    Driver = gen_rpc_test_helper:get_driver_from_config(Config),
+    ok = rpc:call(?SLAVE, application, stop, [?APP]),
+    Ref = make_ref(),
+    Filter = fun(#{level := error} = Event, Parent) ->
+                     Parent ! {Ref, Event},
+                     ignore;
+                (_, _) ->
+                     ignore
+             end,
+    ok = logger:add_primary_filter(?FUNCTION_NAME, {Filter, self()}),
+    try
+        Error = {badrpc, econnrefused},
+        ?assertEqual(Error, gen_rpc:call(?SLAVE, erlang, node, [])),
+        ?assertEqual({error, Error}, gen_rpc:try_ordered_cast({?SLAVE, 1}, erlang, node, [])),
+        ?assertEqual(true, gen_rpc:ordered_cast({?SLAVE, 2}, erlang, node, [])),
+        receive
+            {Ref, #{msg := {report, Report}, meta := #{report_cb := Format}}} ->
+                ?assertMatch({"event=connect_to_remote_server " ++ _,
+                              [?SLAVE, Driver, ?SLAVE_PORT, econnrefused]}, Format(Report))
+        after 1000 ->
+            ct:fail(missing_connect_error)
+        end,
+        receive
+            {Ref, Unexpected} -> ct:fail({unexpected_error_report, Unexpected})
+        after 100 ->
+            ok
+        end
+    after
+        ok = logger:remove_primary_filter(?FUNCTION_NAME)
+    end,
+    {ok, _} = rpc:call(?SLAVE, application, ensure_all_started, [?APP]),
+    ?assertEqual(?SLAVE, gen_rpc:call(?SLAVE, erlang, node, [])).
+
 call_mfa_undef(_Config) ->
     {badrpc, {'EXIT', {undef,[{os,timestamp_undef,_,_},_]}}} = gen_rpc:call(?SLAVE, os, timestamp_undef).
 
