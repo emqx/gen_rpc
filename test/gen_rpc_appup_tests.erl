@@ -8,24 +8,27 @@
 
 -include_lib("eunit/include/eunit.hrl").
 
-%% Load the keepalive helper before the client can migrate its callback.
-%% Upgrades to 3.0.6 also need the new gen_rpc API module.
 appup_reloads_changed_modules_test() ->
-    TargetVsn = "3.0.6",
+    TargetVsn = "3.0.7",
     {ok, {TargetVsn, Up, Down}} = file:script("src/gen_rpc.appup.src", [{'VSN', TargetVsn}]),
-    ?assert(lists:keymember("3.0.5", 1, Up)),
     lists:foreach(
       fun(Blocks) ->
-              ?assertNot(lists:keymember(TargetVsn, 1, Blocks)),
+              ?assertEqual(["3.0.6", "3.0.5", "3.0.4", "3.0.3", <<"3.0.[1-2]">>, <<".*">>],
+                           [Vsn || {Vsn, _} <- Blocks]),
               lists:foreach(fun({Vsn, Actions}) -> assert_block(Vsn, Actions) end, Blocks)
       end, [Up, Down]).
 
-assert_block(<<".*">>, _Actions) ->
-    ok;
+assert_block(<<".*">>, Actions) ->
+    ?assertEqual([{restart_application, gen_rpc}], Actions);
+assert_block("3.0.6", Actions) ->
+    ?assertEqual([load_module(gen_rpc_client) | load_drivers()], Actions);
 assert_block(Vsn, Actions) ->
-    ?assert(lists:member(load_client(), Actions), {Vsn, gen_rpc_client}),
-    ?assert(lists:member(load_module(gen_rpc_keepalive), Actions), {Vsn, gen_rpc_keepalive}),
-    ?assert(lists:member(load_module(gen_rpc), Actions), {Vsn, gen_rpc}).
+    %% Older clients must load the keepalive helper before migrating their callback.
+    Required = [load_module(gen_rpc_keepalive), load_client(), load_module(gen_rpc) | load_drivers()],
+    ?assertEqual([], Required -- Actions, Vsn).
+
+load_drivers() ->
+    [load_module(gen_rpc_driver_ssl), load_module(gen_rpc_driver_tcp)].
 
 load_client() ->
     {load_module, gen_rpc_client, brutal_purge, soft_purge, [gen_rpc_keepalive]}.

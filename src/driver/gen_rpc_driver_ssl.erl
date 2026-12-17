@@ -55,7 +55,6 @@ connect(Node, Port) when is_atom(Node) ->
                  [Node, gen_rpc_helper:socket_to_string(Socket)]),
             {ok, Socket};
         {error, Reason} ->
-            ?log(error, "event=connect_to_remote_server peer=\"~s\" result=failure reason=\"~p\"", [Node, Reason]),
             {error, {badtcp,Reason}}
     end.
 
