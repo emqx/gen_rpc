@@ -20,20 +20,22 @@
 %%
 %% ```
 %%   dialer                                   acceptor
-%%     | ---- {challenge, C1, Node} ------------> |
+%%     | ---- {challenge, C1, To, From} --------> |
 %%     | <--- {challenge_response, R1, C2} ------ |    or `badnode'
 %%     | ---- {response, R2} -------------------> |
 %% '''
 %%
-%% `C1' and `C2' are challenges, `R1' and `R2' are the responses to them, and
-%% `Node' is the name of the node that the dialer wants to reach. All of them
-%% are binaries. A dialer of an old release sends no node name.
+%% `C1' and `C2' are challenges, `R1' and `R2' are the responses to them, `To'
+%% is the name of the node that the dialer wants to reach, and `From' is the
+%% name of the dialer. All of them are binaries. A dialer of an old release
+%% sends no node name. A dialer sends `From' only when `cluster_secret' is set.
 %%
 %% On the wire, each packet is a tuple in the Erlang external term format,
 %% because the first releases built the packets with `term_to_binary/1':
 %%
 %% ```
-%%   challenge            {gen_rpc_authenticate_c, C1}, then NodeSize:16, Node
+%%   challenge            {gen_rpc_authenticate_c, C1}, then ToSize:16, To,
+%%                        then FromSize:16, From
 %%   challenge_response   {gen_rpc_authenticate_cr, R1, C2}
 %%   response             {gen_rpc_authenticate_r, R2}
 %%   badnode              {error, {badrpc, badnode}}
@@ -46,7 +48,7 @@
 %% nodes of other releases can still authenticate.
 %%
 %% `decode/1' ignores the bytes after a packet. A later release can add data
-%% there, as was done with the node name after the challenge.
+%% there, as was done with the node names after the challenge.
 -module(gen_rpc_auth_proto).
 
 -export([encode/1, decode/1]).
@@ -59,8 +61,9 @@
 -endif.
 
 -type packet() ::
-        %% `Node' is `undefined' when the dialer sent no node name.
-        {challenge, Challenge :: binary(), Node :: binary() | undefined}
+        %% `To' is `undefined' when the dialer sent no node name.
+        {challenge, Challenge :: binary(), To :: binary() | undefined}
+      | {challenge, Challenge :: binary(), To :: binary(), From :: binary()}
       | {challenge_response, Response :: binary(), Challenge :: binary()}
       | {response, Response :: binary()}
       | badnode.
@@ -75,7 +78,7 @@
 -define(SMALL_ATOM_EXT, 115).
 -define(ATOM_EXT, 100).
 
-%% Size in bits of the length field of the node name.
+%% Size in bits of the length field of a node name.
 -define(NODE_SIZE_BITS, 16).
 
 %% Limits of what `decode/1' accepts.
@@ -89,9 +92,11 @@
 %%================================================================================
 
 -spec encode(packet()) -> binary().
-encode({challenge, Challenge, Node}) ->
+encode({challenge, Challenge, To}) ->
     Term = encode_term({gen_rpc_authenticate_c, Challenge}),
-    <<Term/binary, (encode_node(Node))/binary>>;
+    <<Term/binary, (encode_node(To))/binary>>;
+encode({challenge, Challenge, To, From}) when is_binary(To), is_binary(From) ->
+    <<(encode({challenge, Challenge, To}))/binary, (encode_node(From))/binary>>;
 encode({challenge_response, Response, Challenge}) ->
     encode_term({gen_rpc_authenticate_cr, Response, Challenge});
 encode({response, Response}) ->
@@ -103,7 +108,7 @@ encode(badnode) ->
 decode(Packet) ->
     case decode_term(Packet) of
         {ok, {gen_rpc_authenticate_c, Challenge}, Rest} when is_binary(Challenge) ->
-            decode_node(Challenge, Rest);
+            decode_nodes(Challenge, Rest);
         {ok, {gen_rpc_authenticate_cr, Response, Challenge}, _Rest}
           when is_binary(Response), is_binary(Challenge) ->
             {ok, {challenge_response, Response, Challenge}};
@@ -116,20 +121,29 @@ decode(Packet) ->
     end.
 
 %%================================================================================
-%% Node name
+%% Node names
 %%================================================================================
 
-%% The node name follows the challenge term: a length and the name.
+%% The node names follow the challenge term. Each is a length and the name.
 encode_node(undefined) ->
     <<>>;
 encode_node(Node) when byte_size(Node) < (1 bsl ?NODE_SIZE_BITS) ->
     <<(byte_size(Node)):?NODE_SIZE_BITS, Node/binary>>.
 
-decode_node(Challenge, <<>>) ->
+%% Releases without `From' ignore all bytes after `To'. Bytes that are not a
+%% complete name are therefore not an error: the packet just has no `From'.
+%%
+%% A packet without `From' is the same tuple as in the releases before `From'
+%% was added. This module and `gen_rpc_auth' can then be upgraded one after the
+%% other on a running node.
+decode_nodes(Challenge, <<>>) ->
     {ok, {challenge, Challenge, undefined}};
-decode_node(Challenge, <<Size:?NODE_SIZE_BITS, Node:Size/binary, _/binary>>) ->
-    {ok, {challenge, Challenge, Node}};
-decode_node(_Challenge, _Rest) ->
+decode_nodes(Challenge, <<ToSize:?NODE_SIZE_BITS, To:ToSize/binary,
+                          FromSize:?NODE_SIZE_BITS, From:FromSize/binary, _/binary>>) ->
+    {ok, {challenge, Challenge, To, From}};
+decode_nodes(Challenge, <<ToSize:?NODE_SIZE_BITS, To:ToSize/binary, _/binary>>) ->
+    {ok, {challenge, Challenge, To}};
+decode_nodes(_Challenge, _Rest) ->
     error.
 
 %%================================================================================
@@ -245,13 +259,16 @@ byte_at(_Packet, _Pos) ->
 %% A packet is the same bytes that term_to_binary/1 gives for the tuple of
 %% the first releases, so a node of another release can decode it.
 encode_prop() ->
-    ?FORALL({A, B, Node}, {binary(), binary(), node_name()},
+    ?FORALL({A, B, To, From}, {binary(), binary(), node_name(), node_name()},
             begin
-                NodeSize = byte_size(Node),
+                ToSize = byte_size(To),
+                FromSize = byte_size(From),
                 C = reference_encode({gen_rpc_authenticate_c, A}),
                 ?assertEqual(C, encode({challenge, A, undefined})),
-                ?assertEqual(<<C/binary, NodeSize:16, Node/binary>>,
-                             encode({challenge, A, Node})),
+                ?assertEqual(<<C/binary, ToSize:16, To/binary>>,
+                             encode({challenge, A, To})),
+                ?assertEqual(<<C/binary, ToSize:16, To/binary, FromSize:16, From/binary>>,
+                             encode({challenge, A, To, From})),
                 ?assertEqual(reference_encode({gen_rpc_authenticate_cr, A, B}),
                              encode({challenge_response, A, B})),
                 ?assertEqual(reference_encode({gen_rpc_authenticate_r, A}),
@@ -276,13 +293,31 @@ roundtrip_prop() ->
 roundtrip_test() ->
     ?assert(proper:quickcheck(roundtrip_prop(), 500)).
 
-%% Bytes after the node name are ignored, as before.
-decode_ignores_bytes_after_node_name_test() ->
-    Packet = encode({challenge, <<"challenge">>, <<"node@host">>}),
-    ?assertEqual({ok, {challenge, <<"challenge">>, <<"node@host">>}},
-                 decode(<<Packet/binary, "more">>)).
+%% Bytes after the node names are ignored.
+decode_ignores_bytes_after_node_names_test() ->
+    Decoded = {challenge, <<"challenge">>, <<"to@host">>, <<"from@host">>},
+    ?assertEqual({ok, Decoded}, decode(<<(encode(Decoded))/binary, "more">>)).
 
-%% A node name that is shorter than its length field says is refused.
+%% A packet of a release that sends only the target name, or no name at all,
+%% has no dialer name.
+decode_without_dialer_name_test() ->
+    C = term_to_binary({gen_rpc_authenticate_c, <<"challenge">>}),
+    ?assertEqual({ok, {challenge, <<"challenge">>, undefined}}, decode(C)),
+    ?assertEqual({ok, {challenge, <<"challenge">>, <<"to@host">>}},
+                 decode(<<C/binary, 7:16, "to@host">>)).
+
+%% Bytes after the target name that are not a complete dialer name are
+%% ignored, as before the dialer name was added.
+decode_ignores_incomplete_dialer_name_test() ->
+    Decoded = {challenge, <<"challenge">>, <<"to@host">>},
+    Packet = encode(Decoded),
+    lists:foreach(
+      fun(Rest) ->
+              ?assertEqual({ok, Decoded}, decode(<<Packet/binary, Rest/binary>>))
+      end,
+      [<<0>>, <<"more">>, <<10:16, "from@host">>]).
+
+%% A target name that is shorter than its length field says is refused.
 decode_refuses_short_node_name_test() ->
     Packet = encode({challenge, <<"challenge">>, undefined}),
     ?assertEqual(error, decode(<<Packet/binary, 0>>)),
@@ -416,6 +451,7 @@ reference_decode(Packet) ->
 
 packet() ->
     oneof([ {challenge, binary(), oneof([undefined, node_name()])}
+          , {challenge, binary(), node_name(), node_name()}
           , {challenge_response, binary(), binary()}
           , {response, binary()}
           , badnode

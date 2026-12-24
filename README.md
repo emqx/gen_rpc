@@ -157,6 +157,20 @@ and pass them as the node list in the multi-node function.
 - `authentication_timeout`: Timeout in **milliseconds** for the incoming TLS handshake and for authentication reads. Each uses the configured timeout separately.
   Used to protect against half-open connections in a DoS attack.
 
+- `cluster_secret`: A binary, or a string with characters up to 255 (default = `""`). When it is set, nodes authenticate with it instead
+  of the Erlang cookie, and the names and the challenges of both nodes are part of the challenge response.
+    - Set it to the same value on every node of the cluster. A node with `cluster_secret` and a node without it cannot connect to each other.
+    - Use a long random value, for example the output of `openssl rand -base64 32`. A short or common value can be guessed offline from one
+      handshake.
+    - `gen_rpc` does not start when the value is invalid.
+    - A node whose secret is different, or not set, is reported as `invalid_cookie`, or its connection is closed.
+    - A change applies to new connections only. Connections that are already open stay open. When the value is changed to an empty one,
+      the node uses the Erlang cookie again.
+    - It applies to `gen_rpc` only. Erlang distribution still uses the Erlang cookie.
+    - It does not protect the traffic: someone who can change the traffic between two nodes can take over a connection after the handshake.
+      Use the `ssl` driver to prevent that, and see [SSL Configuration](#ssl-configuration) for the check of the host name.
+    - `challenge_size` has no effect when `cluster_secret` is set.
+
 - `connect_timeout`: Default timeout for the initial node-to-node connection in **milliseconds**.
 
 - `send_timeout`: Default timeout for the transmission of a request (`call`/`cast` etc.) from the local node to the remote node in **milliseconds**.
@@ -200,13 +214,13 @@ and pass them as the node list in the multi-node function.
 
 `gen_rpc` supports SSL for inter-node communication. This allows secure communication and execution over insecure channels such as the internet, essentially allowing a **trully globally distributed Erlang/Elixir** setup. `gen_rpc` is very opinionated on how SSL should be configured and the bundled default options include:
 
-- A proper PFS-enabled cipher suite
+- Both sides verify the certificate of the peer against the configured CA. A client without a certificate is refused.
 
-- Both server and client-based SSL node CN (Common Name) verification
+- The client does not check the host name in the certificate of the server. To check it, set `server_name_indication` in
+  `ssl_client_options` to a DNS name. The client then expects this name in the certificate of every server. This option has no effect on
+  how a server checks the certificates of clients.
 
-- Secure renegotiation
-
-- TLS 1.1/1.2 enforcement
+The TLS versions and the cipher suites are the defaults of Erlang/OTP.
 
 All of these settings can be found in `include/ssl.hrl` and overriden by redefining the necessary option in `ssl_client_options` and `ssl_server_options`. To actually use SSL support, you'll need to define in both `ssl_client_options` and `ssl_server_options`:
 
@@ -322,7 +336,7 @@ In order to achieve the mailbox-per-node feature, `gen_rpc` uses a very specific
 
 - The `gen_rpc server` server will ask the `acceptor` supervisor to launch a new `acceptor` process and hands it off the new socket connection.
 
-- The `acceptor` takes over the new socket and authenticates the `client` with the current Erlang cookie and any extra protocol-level authentication supported by the selected driver.
+- The `acceptor` takes over the new socket and authenticates the `client` with `cluster_secret`, or the current Erlang cookie when it is not set, and any extra protocol-level authentication supported by the selected driver.
 
 - The `client` finally encodes the request (`call`, `cast` etc.) along with some metadata (the caller's PID and a reference) and sends it over the TCP channel. In case of an `async call`, the `client` also launches a process that will be responsible for handing the server's reply to the requester.
 

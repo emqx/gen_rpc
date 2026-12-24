@@ -2,6 +2,10 @@
 
 Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
+## 4.1.0
+
+- Add the `cluster_secret` option. When set, nodes authenticate with it instead of the Erlang cookie and use a handshake that binds both node names and both challenges into the challenge response. Set it on every node of a cluster: a node with it set does not connect to a node without it.
+
 ## 4.0.5
 
 - Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.
