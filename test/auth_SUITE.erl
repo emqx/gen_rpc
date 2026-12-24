@@ -218,6 +218,86 @@ t_challenge_response_ok(Config) ->
                ?assertMatch([1, 2, 3, 4, 1, 2, 3, 4], ?projection(stage, Stages))
        end).
 
+%% Both nodes have the same `cluster_secret'. The cookies are different, so
+%% the test fails if a node uses the cookie:
+t_cluster_secret_ok(Config) ->
+    Driver = gen_rpc_test_helper:get_driver_from_config(Config),
+    ?check_trace(
+       #{timetrap => 5000},
+       begin
+           ok = start_with_cluster_secrets(Driver, "secret", <<"secret">>),
+           ?assertEqual(?SLAVE, gen_rpc:call(?SLAVE, erlang, node, [])),
+           ?assertEqual(?MASTER, rpc:call(?SLAVE, gen_rpc, call, [?MASTER, erlang, node, []]))
+       end,
+       [ fun ?MODULE:prop_no_fallback/1
+       ]).
+
+%% The secrets are different, or only one node has a secret. The cookies are
+%% the same, so the test fails if a node uses the cookie:
+t_cluster_secret_mismatch(Config) ->
+    Driver = gen_rpc_test_helper:get_driver_from_config(Config),
+    ?check_trace(
+       #{timetrap => 20000},
+       lists:foreach(
+         fun({MasterSecret, SlaveSecret}) ->
+                 %% Close the connections of the previous round:
+                 _ = application:stop(?APP),
+                 ok = start_with_cluster_secrets(Driver, MasterSecret, SlaveSecret),
+                 Cookie = <<"cookie">>,
+                 ok = application:set_env(?APP, secret_cookie, Cookie),
+                 ok = rpc:call(?SLAVE, application, set_env, [?APP, secret_cookie, Cookie]),
+                 assert_call_refused(gen_rpc:call(?SLAVE, ?MODULE, canary, [])),
+                 assert_call_refused(rpc:call(?SLAVE, gen_rpc, call, [?MASTER, ?MODULE, canary, []]))
+         end,
+         [{"secret", "other"}, {"secret", ""}, {"", "secret"}]),
+       [ fun ?MODULE:prop_canary/1
+       , fun ?MODULE:prop_no_fallback/1
+       ]).
+
+%% A value that cannot be used is reported when the application starts. When it
+%% is set later, new connections fail in both directions with an error.
+t_cluster_secret_invalid(Config) ->
+    Driver = gen_rpc_test_helper:get_driver_from_config(Config),
+    ?check_trace(
+       #{timetrap => 10000},
+       begin
+           ok = application:set_env(?APP, cluster_secret, 123),
+           ?assertMatch({error, {?APP, {invalid_cluster_secret, _}}},
+                        application:ensure_all_started(?APP)),
+           ok = start_with_cluster_secrets(Driver, "secret", "secret"),
+           ok = application:set_env(?APP, cluster_secret, 123),
+           assert_call_error([{badrpc, invalid_cluster_secret}],
+                             gen_rpc:call(?SLAVE, ?MODULE, canary, [])),
+           assert_call_refused(rpc:call(?SLAVE, gen_rpc, call, [?MASTER, ?MODULE, canary, []]))
+       end,
+       [ fun ?MODULE:prop_canary/1
+       , fun(Trace) ->
+                 ?assertMatch([_, _], ?of_kind(gen_rpc_invalid_cluster_secret, Trace))
+         end
+       ]).
+
+start_with_cluster_secrets(Driver, MasterSecret, SlaveSecret) ->
+    ok = application:set_env(?APP, cluster_secret, MasterSecret),
+    ok = application:set_env(?APP, secret_cookie, <<"master_cookie">>),
+    ok = gen_rpc_test_helper:start_master(Driver),
+    ok = gen_rpc_test_helper:start_slave(Driver),
+    ok = rpc:call(?SLAVE, application, set_env, [?APP, cluster_secret, SlaveSecret]),
+    ok = rpc:call(?SLAVE, application, set_env, [?APP, secret_cookie, <<"slave_cookie">>]).
+
+%% The dialer gets `invalid_cookie' when it refuses the acceptor. When the
+%% acceptor refuses the dialer, the connection is closed.
+assert_call_refused(Result) ->
+    assert_call_error([{badrpc, invalid_cookie}, {badrpc, {badtcp, closed}}], Result).
+
+%% The client process may stop before the request of the caller reaches it, and
+%% the caller then gets `noproc'. A crash of the client process is a failure.
+assert_call_error(Expected, Result) ->
+    IsNoproc = case Result of
+                   {badrpc, {unknown_error, {noproc, {gen_server, call, _}}}} -> true;
+                   _ -> false
+               end,
+    ?assert(IsNoproc orelse lists:member(Result, Expected), {unexpected_result, Result}).
+
 %% In this testcase we don't test auth, but the rest of the gen_rpc library.
 %%
 %% We mock authentication to always fail and verify that it prevents access.

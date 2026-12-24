@@ -157,10 +157,14 @@ and pass them as the node list in the multi-node function.
 - `authentication_timeout`: Timeout in **milliseconds** for the incoming TLS handshake and for authentication reads. Each uses the configured timeout separately.
   Used to protect against half-open connections in a DoS attack.
 
-- `cluster_secret`: A string or a binary (default = `""`). When it is set, nodes authenticate with it instead of the Erlang cookie,
-  and the names of both nodes are part of the challenge response. Set it to the same value on every node of the cluster:
-  a node with `cluster_secret` and a node without it cannot connect to each other. A string can only contain characters up to 255.
-  Use a binary for other characters.
+- `cluster_secret`: A binary, or a string with characters up to 255 (default = `""`). When it is set, nodes authenticate with it instead
+  of the Erlang cookie, and the names and the challenges of both nodes are part of the challenge response.
+    - Set it to the same value on every node of the cluster. A node with `cluster_secret` and a node without it cannot connect to each other.
+    - Use a long random value, for example the output of `openssl rand -base64 32`.
+    - `gen_rpc` does not start when the value is invalid.
+    - The handshake checks that both nodes have the secret. It does not protect the traffic after that. Use the `ssl` driver with
+      certificate verification for that.
+    - `challenge_size` has no effect when `cluster_secret` is set.
 
 - `connect_timeout`: Default timeout for the initial node-to-node connection in **milliseconds**.
 

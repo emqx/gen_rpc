@@ -24,7 +24,12 @@
 %%% ===================================================
 -spec start(application:start_type(), term()) -> {error,any()} | {ok,pid()} | {ok,pid(),any()}.
 start(_StartType, _StartArgs) ->
-    gen_rpc_sup:start_link().
+    case gen_rpc_auth:check_config() of
+        ok ->
+            gen_rpc_sup:start_link();
+        {error, _} = Error ->
+            Error
+    end.
 
 -spec stop(term()) -> ok.
 stop(_State) ->
