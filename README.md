@@ -157,6 +157,11 @@ and pass them as the node list in the multi-node function.
 - `authentication_timeout`: Timeout in **milliseconds** for the incoming TLS handshake and for authentication reads. Each uses the configured timeout separately.
   Used to protect against half-open connections in a DoS attack.
 
+- `cluster_secret`: A string or a binary (default = `""`). When it is set, nodes authenticate with it instead of the Erlang cookie,
+  and the names of both nodes are part of the challenge response. Set it to the same value on every node of the cluster:
+  a node with `cluster_secret` and a node without it cannot connect to each other. A string can only contain characters up to 255.
+  Use a binary for other characters.
+
 - `connect_timeout`: Default timeout for the initial node-to-node connection in **milliseconds**.
 
 - `send_timeout`: Default timeout for the transmission of a request (`call`/`cast` etc.) from the local node to the remote node in **milliseconds**.
@@ -322,7 +327,7 @@ In order to achieve the mailbox-per-node feature, `gen_rpc` uses a very specific
 
 - The `gen_rpc server` server will ask the `acceptor` supervisor to launch a new `acceptor` process and hands it off the new socket connection.
 
-- The `acceptor` takes over the new socket and authenticates the `client` with the current Erlang cookie and any extra protocol-level authentication supported by the selected driver.
+- The `acceptor` takes over the new socket and authenticates the `client` with `cluster_secret`, or the current Erlang cookie when it is not set, and any extra protocol-level authentication supported by the selected driver.
 
 - The `client` finally encodes the request (`call`, `cast` etc.) along with some metadata (the caller's PID and a reference) and sends it over the TCP channel. In case of an `async call`, the `client` also launches a process that will be responsible for handing the server's reply to the requester.
 

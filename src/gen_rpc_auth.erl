@@ -41,6 +41,22 @@
 
 -type packet() :: binary().
 
+%% How this node authenticates. It depends on the local configuration only and
+%% is not negotiated with the peer:
+%%
+%% - `legacy': the secret is the cookie, and a response covers the challenge.
+%% - `bound': the secret is `cluster_secret', and a response also covers the
+%%   role of the node that makes it and the names of both nodes. A peer that
+%%   does not do the same is refused.
+-type auth() :: {legacy | bound, secret()}.
+
+%% The node that makes a response.
+-type role() :: dialer | acceptor.
+
+%% The names of the two nodes of a connection. The name of the dialer is
+%% `undefined' when it is not known, which is possible in `legacy' mode only.
+-type names() :: {Dialer :: binary() | undefined, Acceptor :: binary()}.
+
 -type port_number() :: 0..65535.
 
 %% The packets are built and parsed by `gen_rpc_auth_proto'.
@@ -105,12 +121,13 @@ authenticate_server_cr(Driver, RemoteNode, Socket) ->
     Peer = Driver:get_peer(Socket),
     try
         %% Send challenge:
-        {ClientChallenge, Packet} = stage1(RemoteNode),
+        Auth = auth(),
+        {ClientChallenge, Packet} = stage1(Auth, RemoteNode),
         ?tp(debug, gen_rpc_authentication_stage, #{stage => 1, socket => Socket, peer => Peer, domain => ?D_AUTH}),
         send(Driver, Socket, Packet, challenge),
         %% Receive response to our challenge and a new challenge:
         RecvPacket = recv(Driver, Socket, challenge_response),
-        Result = stage3(ClientChallenge, RecvPacket),
+        Result = stage3(Auth, RemoteNode, ClientChallenge, RecvPacket),
         ?tp(debug, gen_rpc_authentication_stage, #{stage => 3, socket => Socket, peer => Peer, result => Result, domain => ?D_AUTH}),
         case Result of
             {ok, Packet2} ->
@@ -136,14 +153,15 @@ authenticate_server_cr(Driver, RemoteNode, Socket) ->
 -spec authenticate_client_cr(module(), port(), binary()) -> ok | {error, auth_error()}.
 authenticate_client_cr(Driver, Socket, Data) ->
     Peer = Driver:get_peer(Socket),
-    Result2 = stage2(Data),
+    Auth = auth(),
+    Result2 = stage2(Auth, Data),
     ?tp(debug, gen_rpc_authentication_stage, #{stage => 2, socket => Socket, peer => Peer, result => Result2, domain => ?D_AUTH}),
     try
         case Result2 of
-            {ok, {ServerChallenge, Packet}} ->
+            {ok, {Dialer, ServerChallenge, Packet}} ->
                 send(Driver, Socket, Packet, challenge_response),
                 RecvPacket = recv(Driver, Socket, response),
-                Result = stage4(ServerChallenge, RecvPacket),
+                Result = stage4(Auth, Dialer, ServerChallenge, RecvPacket),
                 ?tp(debug, gen_rpc_authentication_stage, #{stage => 4, socket => Socket, peer => Peer, result => Result, domain => ?D_AUTH}),
                 Result;
             {error, ?BADNODE} = Error ->
@@ -237,76 +255,86 @@ reset_packet_size(Driver, Socket) ->
 %% Challenge-response stages (pure functions)
 %%================================================================================
 
--spec stage1(node()) -> {challenge(), packet()}.
-stage1(Node) ->
-    make_c(Node).
+-spec stage1(auth(), node()) -> {challenge(), packet()}.
+stage1(Auth, RemoteNode) ->
+    make_c(Auth, RemoteNode).
 
--spec stage2(packet()) -> {ok, {challenge(), packet()}} | {error, auth_error()}.
-stage2(Packet) ->
-    stage2(get_cookie(), Packet).
-
--spec stage3(challenge(), packet()) -> {ok, packet()} | {error, _}.
-stage3(MyChallenge, Packet) ->
-    stage3(get_cookie(), MyChallenge, Packet).
-
--spec stage4(challenge(), packet()) -> ok | {error, auth_error()}.
-stage4(MyChallenge, Packet) ->
-    stage4(get_cookie(), MyChallenge, Packet).
-
--spec stage2(secret(), packet()) -> {ok, {challenge(), packet()}} | {error, auth_error()}.
-stage2(Secret, Packet) ->
+%% Returns the name of the dialer too: `stage4/4' needs it.
+-spec stage2(auth(), packet()) ->
+          {ok, {Dialer :: binary() | undefined, challenge(), packet()}} | {error, auth_error()}.
+stage2(Auth, Packet) ->
     case gen_rpc_auth_proto:decode(Packet) of
-        {ok, {challenge, Challenge, undefined}} when ?IS_STAGE2_CHALLENGE(Challenge) ->
-            %% Old style of challenge packet that doesn't
-            %% include the node name. We just hope the client
-            %% knows where it's going:
-            ?tp(gen_rpc_auth_cr_v1_fallback, #{}),
-            {ok, make_cr(Secret, Challenge)};
-        {ok, {challenge, Challenge, Node}} when ?IS_STAGE2_CHALLENGE(Challenge) ->
-            case Node =:= atom_to_binary(node(), utf8) of
-                true ->
-                    {ok, make_cr(Secret, Challenge)};
-                false ->
-                    {error, ?BADNODE}
+        {ok, {challenge, Challenge, Target, Dialer}} when ?IS_STAGE2_CHALLENGE(Challenge) ->
+            case check_names(Auth, Target, Dialer) of
+                ok ->
+                    {NewChallenge, Reply} = make_cr(Auth, {Dialer, local_name()}, Challenge),
+                    {ok, {Dialer, NewChallenge, Reply}};
+                Err ->
+                    Err
             end;
         _Badpacket ->
             {error, ?BADPACKET}
     end.
 
--spec stage3(secret(), challenge(), packet()) -> {ok, packet()} | {error, auth_error()}.
-stage3(Secret, MyChallenge, Packet) ->
-    case check_cr(Secret, MyChallenge, Packet) of
+-spec stage3(auth(), node(), challenge(), packet()) -> {ok, packet()} | {error, auth_error()}.
+stage3(Auth, RemoteNode, MyChallenge, Packet) ->
+    Names = {local_name(), node_name(RemoteNode)},
+    case check_cr(Auth, Names, MyChallenge, Packet) of
         {ok, NewChallenge} ->
-            {ok, make_r(Secret, NewChallenge)};
+            {ok, make_r(Auth, Names, NewChallenge)};
         Err ->
             Err
     end.
 
--spec stage4(secret(), challenge(), packet()) -> ok | {error, auth_error()}.
-stage4(Secret, MyChallenge, Packet) ->
-    check_r(Secret, MyChallenge, Packet).
+-spec stage4(auth(), binary() | undefined, challenge(), packet()) -> ok | {error, auth_error()}.
+stage4(Auth, Dialer, MyChallenge, Packet) ->
+    check_r(Auth, {Dialer, local_name()}, MyChallenge, Packet).
 
 %%================================================================================
 %% Internal pure functions
 %%================================================================================
 
--spec make_c(node()) -> {challenge(), packet()}.
-make_c(Node) ->
+-spec make_c(auth(), node()) -> {challenge(), packet()}.
+make_c({Mode, _Secret}, RemoteNode) ->
     Challenge = rand_bytes(),
-    Packet = gen_rpc_auth_proto:encode({challenge, Challenge, atom_to_binary(Node, utf8)}),
+    Dialer = case Mode of
+                 legacy -> undefined;
+                 bound -> local_name()
+             end,
+    Packet = gen_rpc_auth_proto:encode({challenge, Challenge, node_name(RemoteNode), Dialer}),
     {Challenge, Packet}.
 
--spec make_cr(secret(), challenge()) -> {challenge(), packet()}.
-make_cr(Secret, Challenge) ->
+%% Check the node names that the dialer sent with its challenge.
+-spec check_names(auth(), binary() | undefined, binary() | undefined) ->
+          ok | {error, auth_error()}.
+check_names({bound, _Secret}, _Target, undefined) ->
+    %% The dialer does not use `cluster_secret':
+    {error, ?UNAUTHORIZED};
+check_names({legacy, _Secret}, undefined, _Dialer) ->
+    %% Old style of challenge packet that doesn't
+    %% include the node name. We just hope the client
+    %% knows where it's going:
+    ?tp(gen_rpc_auth_cr_v1_fallback, #{}),
+    ok;
+check_names(_Auth, Target, _Dialer) ->
+    case Target =:= local_name() of
+        true ->
+            ok;
+        false ->
+            {error, ?BADNODE}
+    end.
+
+-spec make_cr(auth(), names(), challenge()) -> {challenge(), packet()}.
+make_cr(Auth, Names, Challenge) ->
     NewChallenge = crypto:strong_rand_bytes(?SERVER_CHALLENGE_SIZE),
-    Response = response(Secret, Challenge),
+    Response = response(Auth, acceptor, Names, Challenge),
     {NewChallenge, gen_rpc_auth_proto:encode({challenge_response, Response, NewChallenge})}.
 
--spec check_cr(secret(), challenge(), packet()) -> {ok, challenge()} | {error, auth_error()}.
-check_cr(Secret, MyChallenge, Packet) ->
+-spec check_cr(auth(), names(), challenge(), packet()) -> {ok, challenge()} | {error, auth_error()}.
+check_cr(Auth, Names, MyChallenge, Packet) ->
     case gen_rpc_auth_proto:decode(Packet) of
         {ok, {challenge_response, Response, NewChallenge}} ->
-            case check_response(Secret, MyChallenge, Response) of
+            case check_response(Auth, acceptor, Names, MyChallenge, Response) of
                 true ->
                     {ok, NewChallenge};
                 false ->
@@ -318,15 +346,15 @@ check_cr(Secret, MyChallenge, Packet) ->
             {error, ?BADPACKET}
     end.
 
--spec make_r(binary(), binary()) -> binary().
-make_r(Secret, Challenge) ->
-    gen_rpc_auth_proto:encode({response, response(Secret, Challenge)}).
+-spec make_r(auth(), names(), challenge()) -> packet().
+make_r(Auth, Names, Challenge) ->
+    gen_rpc_auth_proto:encode({response, response(Auth, dialer, Names, Challenge)}).
 
--spec check_r(binary(), binary(), binary()) -> ok | {error, auth_error()}.
-check_r(Secret, Challenge, Packet) ->
+-spec check_r(auth(), names(), challenge(), packet()) -> ok | {error, auth_error()}.
+check_r(Auth, Names, Challenge, Packet) ->
     case gen_rpc_auth_proto:decode(Packet) of
         {ok, {response, Response}} ->
-            case check_response(Secret, Challenge, Response) of
+            case check_response(Auth, dialer, Names, Challenge, Response) of
                 true ->
                     ok;
                 false ->
@@ -336,14 +364,33 @@ check_r(Secret, Challenge, Packet) ->
             {error, ?BADPACKET}
     end.
 
--spec response(binary(), binary()) -> binary().
-response(Secret, Challenge) ->
-    crypto:hash(sha256, [Secret, Challenge]).
+%% The response that the node in the given role makes to a challenge.
+-spec response(auth(), role(), names(), challenge()) -> binary().
+response({legacy, Secret}, _Role, _Names, Challenge) ->
+    crypto:hash(sha256, [Secret, Challenge]);
+response({bound, Secret}, Role, {Dialer, Acceptor}, Challenge) ->
+    crypto:mac(hmac, sha256, Secret, encode_bound(Role, Dialer, Acceptor, Challenge)).
 
--spec check_response(binary(), binary(), binary()) -> boolean().
-check_response(Secret, Challenge, Response) ->
-    Expected = response(Secret, Challenge),
+%% What a `bound' response covers. Every field has its size in front of it, so
+%% two different inputs never give the same bytes. The first field is the
+%% version of this encoding.
+-spec encode_bound(role(), binary(), binary(), challenge()) -> iodata().
+encode_bound(Role, Dialer, Acceptor, Challenge) ->
+    [[<<(byte_size(Field)):32>>, Field]
+     || Field <- [<<"gen_rpc_bound_v1">>, atom_to_binary(Role, utf8), Dialer, Acceptor, Challenge]].
+
+-spec check_response(auth(), role(), names(), challenge(), binary()) -> boolean().
+check_response(Auth, Role, Names, Challenge, Response) ->
+    Expected = response(Auth, Role, Names, Challenge),
     compare_binaries(Response, Expected).
+
+-spec local_name() -> binary().
+local_name() ->
+    node_name(node()).
+
+-spec node_name(node()) -> binary().
+node_name(Node) ->
+    atom_to_binary(Node, utf8).
 
 -spec rand_bytes() -> binary().
 rand_bytes() ->
@@ -380,6 +427,30 @@ do_compare_binaries(A, B, I, Acc) when I =:= byte_size(A), I =:= byte_size(B) ->
 do_compare_binaries(_, _, _, _) ->
     false.
 
+%% A value of `cluster_secret' that cannot be used is an error. Using the
+%% cookie instead would hide the mistake.
+-spec auth() -> auth().
+auth() ->
+    case cluster_secret() of
+        <<>> ->
+            {legacy, get_cookie()};
+        Secret ->
+            {bound, Secret}
+    end.
+
+-spec cluster_secret() -> binary().
+cluster_secret() ->
+    try
+        case application:get_env(?APP, cluster_secret, undefined) of
+            undefined -> <<>>;
+            Secret -> iolist_to_binary(Secret)
+        end
+    catch
+        error:badarg ->
+            %% The error does not include the value, so it is never logged:
+            error({invalid_config, cluster_secret})
+    end.
+
 get_cookie() ->
     case application:get_env(gen_rpc, secret_cookie) of
         {ok, Cookie} ->
@@ -397,7 +468,7 @@ get_cookie() ->
 -spec make_c_v1() -> {challenge(), packet()}.
 make_c_v1() ->
     Challenge = rand_bytes(),
-    {Challenge, gen_rpc_auth_proto:encode({challenge, Challenge, undefined})}.
+    {Challenge, gen_rpc_auth_proto:encode({challenge, Challenge, undefined, undefined})}.
 
 -spec stage1_v1() -> {challenge(), packet()}.
 stage1_v1() ->
@@ -424,18 +495,18 @@ clamp_pow2_test() ->
 %% A peer challenge of the reserved responder size must be rejected, so the
 %% acceptor cannot be made to sign a challenge it issued itself (reflection).
 stage2_rejects_reserved_size_test() ->
-    Secret = <<"cookie">>,
+    Auth = {legacy, <<"cookie">>},
     Reserved = crypto:strong_rand_bytes(?SERVER_CHALLENGE_SIZE),
-    ?assertEqual({error, ?BADPACKET}, stage2(Secret, mk_c_packet(Reserved))),
+    ?assertEqual({error, ?BADPACKET}, stage2(Auth, mk_c_packet(Reserved))),
     %% A normal-size challenge is still accepted:
     Ok = crypto:strong_rand_bytes(?MIN_CHALLENGE_SIZE),
-    ?assertMatch({ok, {_, _}}, stage2(Secret, mk_c_packet(Ok))).
+    ?assertMatch({ok, {_, _, _}}, stage2(Auth, mk_c_packet(Ok))).
 
 %% A non-binary (iolist) challenge must be rejected even though crypto:hash/2
 %% would accept it as iodata: a byte_size guard alone is bypassable.
 stage2_rejects_non_binary_test() ->
-    Secret = <<"cookie">>,
-    ?assertEqual({error, ?BADPACKET}, stage2(Secret, mk_c_packet([<<"ab">>, <<"cd">>]))).
+    Auth = {legacy, <<"cookie">>},
+    ?assertEqual({error, ?BADPACKET}, stage2(Auth, mk_c_packet([<<"ab">>, <<"cd">>]))).
 
 %% Drive authenticate_client/3 over a mocked driver with a valid handshake
 %% term in both encodings. The plain request must reach the next stage (the
@@ -470,7 +541,8 @@ authenticate_client_recv_path_test_() ->
         end} ]}.
 
 -define(TEST_COOKIE, <<"test_cookie">>).
--define(TEST_ENV, [secret_cookie, send_timeout, authentication_timeout, call_receive_timeout]).
+-define(TEST_SECRET, <<"test_cluster_secret">>).
+-define(TEST_ENV, [cluster_secret, secret_cookie, send_timeout, authentication_timeout, call_receive_timeout]).
 
 mock_driver_setup() ->
     application:set_env(?APP, secret_cookie, ?TEST_COOKIE),
@@ -513,12 +585,18 @@ compare_binaries_test() ->
     ?assertNot(compare_binaries(<<A1/binary, 0>>, A1)),
     ?assertNot(compare_binaries(A1, <<A1/binary, 0>>)).
 
+legacy_response(Secret, Challenge) ->
+    response({legacy, Secret}, dialer, {undefined, local_name()}, Challenge).
+
+check_legacy_response(Secret, Challenge, Response) ->
+    check_response({legacy, Secret}, dialer, {undefined, local_name()}, Challenge, Response).
+
 %% Check response created with a valid secret
 check_response_ok_prop() ->
     ?FORALL({Secret, Challenge}, {binary(), binary()},
             begin
-                Response = response(Secret, Challenge),
-                check_response(Secret, Challenge, Response)
+                Response = legacy_response(Secret, Challenge),
+                check_legacy_response(Secret, Challenge, Response)
             end).
 
 check_response_ok_test() ->
@@ -529,8 +607,8 @@ check_response_fail_prop() ->
     ?FORALL({Secret1, Secret2, Challenge}, {binary(), binary(), binary()},
             ?IMPLIES(Secret1 =/= Secret2,
                      begin
-                         Response = response(Secret2, Challenge),
-                         not check_response(Secret1, Challenge, Response)
+                         Response = legacy_response(Secret2, Challenge),
+                         not check_legacy_response(Secret1, Challenge, Response)
                      end)).
 
 check_response_fail_test() ->
@@ -540,10 +618,10 @@ check_response_fail_test() ->
 auth_flow_ok_prop() ->
     ?FORALL(Secret, binary(),
             begin
-                {ClientChallenge, P1} = stage1(node()),
-                {ok, {ServerChallenge, P2}} = stage2(Secret, P1),
-                {ok, P3} = stage3(Secret, ClientChallenge, P2),
-                ok =:= stage4(Secret, ServerChallenge, P3)
+                {ClientChallenge, P1} = stage1({legacy, Secret}, node()),
+                {ok, {Dialer, ServerChallenge, P2}} = stage2({legacy, Secret}, P1),
+                {ok, P3} = stage3({legacy, Secret}, node(), ClientChallenge, P2),
+                ok =:= stage4({legacy, Secret}, Dialer, ServerChallenge, P3)
             end).
 
 auth_flow_ok_test() ->
@@ -554,9 +632,9 @@ auth_flow_ok_v1_prop() ->
     ?FORALL(Secret, binary(),
             begin
                 {ClientChallenge, P1} = stage1_v1(),
-                {ok, {ServerChallenge, P2}} = stage2(Secret, P1),
-                {ok, P3} = stage3(Secret, ClientChallenge, P2),
-                ok =:= stage4(Secret, ServerChallenge, P3)
+                {ok, {Dialer, ServerChallenge, P2}} = stage2({legacy, Secret}, P1),
+                {ok, P3} = stage3({legacy, Secret}, node(), ClientChallenge, P2),
+                ok =:= stage4({legacy, Secret}, Dialer, ServerChallenge, P3)
             end).
 
 auth_flow_ok_v1_test() ->
@@ -564,17 +642,18 @@ auth_flow_ok_v1_test() ->
 
 %% Check exceptional flow when the client tries to connect to a wrong server:
 auth_flow_wrong_server_fail_test() ->
-    {_ClientChallenge, P1} = stage1('badnode@localhost'),
-    ?assertMatch({error, ?BADNODE}, stage2(P1)).
+    Auth = {legacy, <<"cookie">>},
+    {_ClientChallenge, P1} = stage1(Auth, 'badnode@localhost'),
+    ?assertMatch({error, ?BADNODE}, stage2(Auth, P1)).
 
 %% Check exceptional flow when the server's secret is incorrect:
 auth_flow_server_fail_prop() ->
     ?FORALL({Secret1, Secret2}, {binary(), binary()},
             ?IMPLIES(Secret1 =/= Secret2,
                      begin
-                         {ClientChallenge, P1} = stage1(node()),
-                         {ok, {_ServerChallenge, P2}} = stage2(Secret1, P1),
-                         ?assertMatch({error, _}, stage3(Secret2, ClientChallenge, P2)),
+                         {ClientChallenge, P1} = stage1({legacy, Secret1}, node()),
+                         {ok, {_Dialer, _ServerChallenge, P2}} = stage2({legacy, Secret1}, P1),
+                         ?assertMatch({error, _}, stage3({legacy, Secret2}, node(), ClientChallenge, P2)),
                          true
                      end)).
 
@@ -587,8 +666,8 @@ auth_flow_server_fail_v1_prop() ->
             ?IMPLIES(Secret1 =/= Secret2,
                      begin
                          {ClientChallenge, P1} = stage1_v1(),
-                         {ok, {_ServerChallenge, P2}} = stage2(Secret1, P1),
-                         ?assertMatch({error, _}, stage3(Secret2, ClientChallenge, P2)),
+                         {ok, {_Dialer, _ServerChallenge, P2}} = stage2({legacy, Secret1}, P1),
+                         ?assertMatch({error, _}, stage3({legacy, Secret2}, node(), ClientChallenge, P2)),
                          true
                      end)).
 
@@ -600,10 +679,10 @@ auth_flow_client_fail_prop() ->
     ?FORALL({Secret1, Secret2}, {binary(), binary()},
             ?IMPLIES(Secret1 =/= Secret2,
                      begin
-                         {ClientChallenge, P1} = stage1(node()),
-                         {ok, {ServerChallenge, P2}} = stage2(Secret1, P1),
-                         {ok, P3} = stage3(Secret1, ClientChallenge, P2),
-                         ?assertMatch({error, _}, stage4(Secret2, ServerChallenge, P3)),
+                         {ClientChallenge, P1} = stage1({legacy, Secret1}, node()),
+                         {ok, {Dialer, ServerChallenge, P2}} = stage2({legacy, Secret1}, P1),
+                         {ok, P3} = stage3({legacy, Secret1}, node(), ClientChallenge, P2),
+                         ?assertMatch({error, _}, stage4({legacy, Secret2}, Dialer, ServerChallenge, P3)),
                          true
                      end)).
 
@@ -669,7 +748,7 @@ scripted_handshake() ->
                       {ok, Challenge};
                   _ ->
                       [{challenge_response, _, ServerChallenge}] = sent_packets(),
-                      {ok, make_r(?TEST_COOKIE, ServerChallenge)}
+                      {ok, make_r({legacy, ?TEST_COOKIE}, {undefined, local_name()}, ServerChallenge)}
               end
       end).
 
@@ -695,5 +774,272 @@ last_index(Fun, [{Fun, _} | T], I, _Acc) ->
     last_index(Fun, T, I + 1, I);
 last_index(Fun, [_ | T], I, Acc) ->
     last_index(Fun, T, I + 1, Acc).
+
+%%--------------------------------------------------------------------------------
+%% `cluster_secret'
+%%--------------------------------------------------------------------------------
+
+auth_test_() ->
+    Set = fun(Value) -> application:set_env(?APP, cluster_secret, Value) end,
+    {foreach,
+     fun() -> application:set_env(?APP, secret_cookie, ?TEST_COOKIE) end,
+     fun(_) ->
+             application:unset_env(?APP, cluster_secret),
+             application:unset_env(?APP, secret_cookie)
+     end,
+     [ {"the cookie is used when cluster_secret is not set or empty",
+        fun() ->
+                application:unset_env(?APP, cluster_secret),
+                ?assertEqual({legacy, ?TEST_COOKIE}, auth()),
+                lists:foreach(
+                  fun(Value) ->
+                          Set(Value),
+                          ?assertEqual({legacy, ?TEST_COOKIE}, auth())
+                  end,
+                  ["", <<>>, undefined])
+        end},
+       {"a string and a binary are the same secret",
+        fun() ->
+                Set("secret"),
+                ?assertEqual({bound, <<"secret">>}, auth()),
+                Set(<<"secret">>),
+                ?assertEqual({bound, <<"secret">>}, auth())
+        end},
+       {"a value that cannot be used is an error, the cookie is not used",
+        fun() ->
+                lists:foreach(
+                  fun(Value) ->
+                          Set(Value),
+                          ?assertError({invalid_config, cluster_secret}, auth())
+                  end,
+                  [secret, 42, {secret, "x"}, [16#4e2d]])
+        end} ]}.
+
+%% The legacy response is the same as in the earlier releases: it does not
+%% depend on the role or the names.
+legacy_response_test() ->
+    Expected = crypto:hash(sha256, <<"cookie", "challenge">>),
+    [?assertEqual(Expected, response({legacy, <<"cookie">>}, Role, Names, <<"challenge">>))
+     || Role <- [dialer, acceptor],
+        Names <- [{undefined, <<"b@host">>}, {<<"a@host">>, <<"b@host">>}]],
+    ok.
+
+%% A dialer without `cluster_secret' sends the same packet as earlier releases.
+legacy_challenge_packet_test() ->
+    {Challenge, Packet} = stage1({legacy, <<"cookie">>}, 'b@host'),
+    Term = term_to_binary({gen_rpc_authenticate_c, Challenge}, [{minor_version, 2}]),
+    ?assertEqual(<<Term/binary, 6:16, "b@host">>, Packet).
+
+%% The exact bytes of a bound response. Nodes of different releases must agree
+%% on them, so a change here is a change of the protocol.
+bound_response_format_test() ->
+    Input = <<16:32, "gen_rpc_bound_v1", 6:32, "dialer",
+              6:32, "a@host", 7:32, "bb@host", 9:32, "challenge">>,
+    ?assertEqual(crypto:mac(hmac, sha256, ?TEST_SECRET, Input),
+                 response({bound, ?TEST_SECRET}, dialer,
+                          {<<"a@host">>, <<"bb@host">>}, <<"challenge">>)).
+
+%% A bound response depends on the role, on both names and on the challenge.
+bound_response_prop() ->
+    ?FORALL({Dialer, Acceptor, Challenge, Other}, {binary(), binary(), binary(), non_empty(binary())},
+            begin
+                Auth = {bound, ?TEST_SECRET},
+                R = response(Auth, dialer, {Dialer, Acceptor}, Challenge),
+                Changed = [ response(Auth, acceptor, {Dialer, Acceptor}, Challenge)
+                          , response(Auth, dialer, {<<Dialer/binary, Other/binary>>, Acceptor}, Challenge)
+                          , response(Auth, dialer, {Dialer, <<Acceptor/binary, Other/binary>>}, Challenge)
+                          , response(Auth, dialer, {Dialer, Acceptor}, <<Challenge/binary, Other/binary>>)
+                          , response({legacy, ?TEST_SECRET}, dialer, {Dialer, Acceptor}, Challenge)
+                          ],
+                check_response(Auth, dialer, {Dialer, Acceptor}, Challenge, R)
+                    andalso not lists:member(R, Changed)
+            end).
+
+bound_response_test() ->
+    ?assert(proper:quickcheck(bound_response_prop(), 200)).
+
+%% The same bytes divided differently between the names give another response.
+bound_response_field_boundary_test() ->
+    Auth = {bound, ?TEST_SECRET},
+    ?assertNotEqual(response(Auth, dialer, {<<"ab">>, <<"c">>}, <<"d">>),
+                    response(Auth, dialer, {<<"a">>, <<"bc">>}, <<"d">>)),
+    ?assertNotEqual(response(Auth, dialer, {<<"a">>, <<"bc">>}, <<"d">>),
+                    response(Auth, dialer, {<<"a">>, <<"b">>}, <<"cd">>)),
+    ?assertNotEqual(response(Auth, dialer, {<<"a">>, <<"b">>}, <<"c">>),
+                    response(Auth, dialer, {<<"b">>, <<"a">>}, <<"c">>)).
+
+bound_flow_ok_prop() ->
+    ?FORALL(Secret, non_empty(binary()),
+            begin
+                Auth = {bound, Secret},
+                {ClientChallenge, P1} = stage1(Auth, node()),
+                {ok, {Dialer, ServerChallenge, P2}} = stage2(Auth, P1),
+                {ok, P3} = stage3(Auth, node(), ClientChallenge, P2),
+                Dialer =:= local_name() andalso
+                    ok =:= stage4(Auth, Dialer, ServerChallenge, P3)
+            end).
+
+bound_flow_ok_test() ->
+    ?assert(proper:quickcheck(bound_flow_ok_prop(), 100)).
+
+bound_flow_wrong_secret_test() ->
+    Auth = {bound, <<"secret1">>},
+    Other = {bound, <<"secret2">>},
+    {ClientChallenge, P1} = stage1(Auth, node()),
+    {ok, {Dialer, ServerChallenge, P2}} = stage2(Auth, P1),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage3(Other, node(), ClientChallenge, P2)),
+    {ok, P3} = stage3(Auth, node(), ClientChallenge, P2),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage4(Other, Dialer, ServerChallenge, P3)).
+
+bound_flow_wrong_server_test() ->
+    Auth = {bound, ?TEST_SECRET},
+    {_ClientChallenge, P1} = stage1(Auth, 'badnode@localhost'),
+    ?assertEqual({error, ?BADNODE}, stage2(Auth, P1)).
+
+%% The reserved challenge size is refused in this mode too.
+bound_stage2_rejects_reserved_size_test() ->
+    Packet = fun(Size) ->
+                     Challenge = crypto:strong_rand_bytes(Size),
+                     gen_rpc_auth_proto:encode(
+                       {challenge, Challenge, local_name(), <<"a@host">>})
+             end,
+    Auth = {bound, ?TEST_SECRET},
+    ?assertEqual({error, ?BADPACKET}, stage2(Auth, Packet(?SERVER_CHALLENGE_SIZE))),
+    ?assertMatch({ok, {<<"a@host">>, _, _}}, stage2(Auth, Packet(?MIN_CHALLENGE_SIZE))).
+
+%% The response of an acceptor is not valid as the response of a dialer, and
+%% the other way around, also when the names and the challenge are the same.
+bound_response_of_other_role_test() ->
+    Auth = {bound, ?TEST_SECRET},
+    Names = {local_name(), local_name()},
+    Challenge = rand_bytes(),
+    AcceptorResponse = response(Auth, acceptor, Names, Challenge),
+    DialerResponse = response(Auth, dialer, Names, Challenge),
+    ?assertEqual({error, ?UNAUTHORIZED},
+                 stage4(Auth, local_name(), Challenge,
+                        gen_rpc_auth_proto:encode({response, AcceptorResponse}))),
+    ?assertEqual({error, ?UNAUTHORIZED},
+                 stage3(Auth, node(), Challenge,
+                        gen_rpc_auth_proto:encode({challenge_response, DialerResponse, rand_bytes()}))),
+    ?assertEqual(ok, stage4(Auth, local_name(), Challenge,
+                            gen_rpc_auth_proto:encode({response, DialerResponse}))).
+
+%% A response made for a connection with one node is not valid for a
+%% connection with another node.
+bound_response_for_other_node_test() ->
+    Auth = {bound, ?TEST_SECRET},
+    Dialer = <<"a@host">>,
+    %% This node is the acceptor, the dialer responded to another acceptor:
+    P1 = gen_rpc_auth_proto:encode({challenge, rand_bytes(), local_name(), Dialer}),
+    {ok, {Dialer, ServerChallenge, _}} = stage2(Auth, P1),
+    ?assertEqual({error, ?UNAUTHORIZED},
+                 stage4(Auth, Dialer, ServerChallenge,
+                        make_r(Auth, {Dialer, <<"x@host">>}, ServerChallenge))),
+    ?assertEqual({error, ?UNAUTHORIZED},
+                 stage4(Auth, Dialer, ServerChallenge,
+                        make_r(Auth, {<<"x@host">>, local_name()}, ServerChallenge))),
+    ?assertEqual(ok,
+                 stage4(Auth, Dialer, ServerChallenge,
+                        make_r(Auth, {Dialer, local_name()}, ServerChallenge))),
+    %% This node is the dialer, the response is from another acceptor, or for
+    %% another dialer:
+    {ClientChallenge, _} = stage1(Auth, 'b@host'),
+    {_, FromOther} = make_cr(Auth, {local_name(), <<"x@host">>}, ClientChallenge),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage3(Auth, 'b@host', ClientChallenge, FromOther)),
+    {_, ForOther} = make_cr(Auth, {<<"x@host">>, <<"b@host">>}, ClientChallenge),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage3(Auth, 'b@host', ClientChallenge, ForOther)),
+    {_, Good} = make_cr(Auth, {local_name(), <<"b@host">>}, ClientChallenge),
+    ?assertMatch({ok, _}, stage3(Auth, 'b@host', ClientChallenge, Good)).
+
+%% A node with `cluster_secret' and a node without it refuse each other, even
+%% when the cookie has the same value as `cluster_secret'.
+bound_and_legacy_test() ->
+    Bound = {bound, ?TEST_SECRET},
+    Legacy = {legacy, ?TEST_SECRET},
+    %% Bound acceptor. Both forms of the legacy challenge are refused:
+    {_, P1} = stage1(Legacy, node()),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage2(Bound, P1)),
+    {_, P1V1} = stage1_v1(),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage2(Bound, P1V1)),
+    %% Bound acceptor, legacy response to its challenge:
+    {ClientChallenge, P1Bound} = stage1(Bound, node()),
+    {ok, {Dialer, ServerChallenge, P2Bound}} = stage2(Bound, P1Bound),
+    LegacyR = make_r(Legacy, {Dialer, local_name()}, ServerChallenge),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage4(Bound, Dialer, ServerChallenge, LegacyR)),
+    %% Bound dialer, legacy acceptor:
+    {ok, {_, _, P2Legacy}} = stage2(Legacy, P1Bound),
+    ?assertEqual({error, ?UNAUTHORIZED}, stage3(Bound, node(), ClientChallenge, P2Legacy)),
+    %% Legacy dialer, bound response:
+    ?assertEqual({error, ?UNAUTHORIZED}, stage3(Legacy, node(), ClientChallenge, P2Bound)).
+
+%% Drive both sides of the handshake over a mocked driver.
+bound_authenticate_test_() ->
+    {foreach,
+     fun() ->
+             ok = mock_driver_setup(),
+             application:set_env(?APP, cluster_secret, ?TEST_SECRET)
+     end,
+     fun mock_driver_cleanup/1,
+     [ {"dialer and acceptor authenticate each other",
+        fun() ->
+                {Dialer, Acceptor} = run_handshake(fun() -> ok end),
+                ?assertEqual({ok, ok}, {Dialer, Acceptor}),
+                ?assertMatch([ {challenge, _, _, _}
+                             , {challenge_response, _, _}
+                             , {response, _}
+                             ], sent_packets())
+        end},
+       {"a dialer with cluster_secret refuses an acceptor without it",
+        fun() ->
+                %% The acceptor reads its configuration after the dialer:
+                Unset = fun() -> application:unset_env(?APP, cluster_secret) end,
+                {Dialer, _Acceptor} = run_handshake(Unset),
+                ?assertEqual({error, ?UNAUTHORIZED}, Dialer),
+                %% The dialer sends no response and does not try again:
+                ?assertMatch([ {challenge, _, _, _}
+                             , {challenge_response, _, _}
+                             ], sent_packets())
+        end},
+       {"an acceptor with cluster_secret does not reply to a dialer without it",
+        fun() ->
+                {_, Packet} = stage1({legacy, ?TEST_SECRET}, node()),
+                scripted_recv([{ok, Packet}, {error, closed}]),
+                ?assertEqual({error, ?UNAUTHORIZED},
+                             authenticate_client(mock_driver, socket, peer)),
+                ?assertEqual([], sent_packets())
+        end} ]}.
+
+%% Run the acceptor in this process and the dialer in another one, with the
+%% mocked driver passing the packets between them. `BeforeAcceptor' is called
+%% when the dialer has sent its challenge, before the acceptor starts.
+run_handshake(BeforeAcceptor) ->
+    Acceptor = self(),
+    meck:expect(mock_driver, send,
+                fun(Peer, Packet) -> Peer ! {packet, self(), Packet}, ok end),
+    meck:expect(mock_driver, recv,
+                fun(Peer, _, Timeout) ->
+                        receive
+                            {packet, Peer, Packet} -> {ok, Packet};
+                            {closed, Peer} -> {error, closed}
+                        after Timeout -> {error, timeout}
+                        end
+                end),
+    {Dialer, MRef} =
+        spawn_monitor(
+          fun() ->
+                  Result = authenticate_server_cr(mock_driver, node(), Acceptor),
+                  Acceptor ! {closed, self()},
+                  exit({result, Result})
+          end),
+    Challenge = receive {packet, Dialer, _} = Msg -> Msg after 5000 -> error(timeout) end,
+    BeforeAcceptor(),
+    self() ! Challenge,
+    AcceptorResult = authenticate_client(mock_driver, Dialer, peer),
+    receive
+        {'DOWN', MRef, process, Dialer, {result, DialerResult}} ->
+            {DialerResult, AcceptorResult}
+    after 5000 ->
+            error(timeout)
+    end.
 
 -endif.
