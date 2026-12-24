@@ -160,10 +160,15 @@ and pass them as the node list in the multi-node function.
 - `cluster_secret`: A binary, or a string with characters up to 255 (default = `""`). When it is set, nodes authenticate with it instead
   of the Erlang cookie, and the names and the challenges of both nodes are part of the challenge response.
     - Set it to the same value on every node of the cluster. A node with `cluster_secret` and a node without it cannot connect to each other.
-    - Use a long random value, for example the output of `openssl rand -base64 32`.
+    - Use a long random value, for example the output of `openssl rand -base64 32`. A short or common value can be guessed offline from one
+      handshake.
     - `gen_rpc` does not start when the value is invalid.
-    - The handshake checks that both nodes have the secret. It does not protect the traffic after that. Use the `ssl` driver with
-      certificate verification for that.
+    - A node whose secret is different, or not set, is reported as `invalid_cookie`, or its connection is closed.
+    - A change applies to new connections only. Connections that are already open stay open. When the value is changed to an empty one,
+      the node uses the Erlang cookie again.
+    - It applies to `gen_rpc` only. Erlang distribution still uses the Erlang cookie.
+    - It does not protect the traffic: someone who can change the traffic between two nodes can take over a connection after the handshake.
+      Use the `ssl` driver to prevent that, and see [SSL Configuration](#ssl-configuration) for the check of the host name.
     - `challenge_size` has no effect when `cluster_secret` is set.
 
 - `connect_timeout`: Default timeout for the initial node-to-node connection in **milliseconds**.
@@ -211,7 +216,10 @@ and pass them as the node list in the multi-node function.
 
 - A proper PFS-enabled cipher suite
 
-- Both server and client-based SSL node CN (Common Name) verification
+- Verification of the certificates of both the server and the client against the configured CA. The host name in the certificate is not checked
+  by default: any certificate from that CA is accepted. Use a CA that signs only the certificates of the cluster, or set
+  `server_name_indication` in `ssl_client_options` to a host name
+  that is in the certificate of every node.
 
 - Secure renegotiation
 

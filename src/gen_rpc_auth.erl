@@ -191,7 +191,7 @@ authenticate_client_cr(Driver, Socket, Data) ->
 authenticate_client_cr(Driver, Socket, Data, Auth) ->
     Peer = Driver:get_peer(Socket),
     Result2 = stage2(Auth, Data),
-    ?tp(debug, gen_rpc_authentication_stage, #{stage => 2, socket => Socket, peer => Peer, result => Result2, domain => ?D_AUTH}),
+    ?tp(debug, gen_rpc_authentication_stage, #{stage => 2, socket => Socket, peer => Peer, result => stage2_trace_result(Result2), domain => ?D_AUTH}),
     try
         case Result2 of
             {ok, {Handshake, Packet}} ->
@@ -218,6 +218,13 @@ authenticate_client_cr(Driver, Socket, Data, Auth) ->
                  }),
             {error, {badtcp, Reason}}
     end.
+
+%% The handshake contains data of any size from a peer that is not authenticated
+%% yet, so it is not part of the event.
+stage2_trace_result({ok, {_Handshake, _Packet}}) ->
+    ok;
+stage2_trace_result(Error) ->
+    Error.
 
 %%================================================================================
 %% Wrapper functions for network (throwing)
@@ -581,6 +588,14 @@ stage2_rejects_reserved_size_test() ->
     %% A normal-size challenge is still accepted:
     Ok = crypto:strong_rand_bytes(?MIN_CHALLENGE_SIZE),
     ?assertMatch({ok, {_, _}}, stage2(Auth, mk_c_packet(Ok))).
+
+%% The debug event of stage 2 does not contain the data of the peer.
+stage2_trace_result_test() ->
+    Challenge = crypto:strong_rand_bytes(1000),
+    Result = stage2({legacy, <<"cookie">>}, mk_c_packet(Challenge)),
+    ?assertMatch({ok, {#handshake{dialer_challenge = Challenge}, _}}, Result),
+    ?assertEqual(ok, stage2_trace_result(Result)),
+    ?assertEqual({error, ?BADNODE}, stage2_trace_result({error, ?BADNODE})).
 
 %% A non-binary (iolist) challenge must be rejected even though crypto:hash/2
 %% would accept it as iodata: a byte_size guard alone is bypassable.
