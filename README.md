@@ -214,16 +214,13 @@ and pass them as the node list in the multi-node function.
 
 `gen_rpc` supports SSL for inter-node communication. This allows secure communication and execution over insecure channels such as the internet, essentially allowing a **trully globally distributed Erlang/Elixir** setup. `gen_rpc` is very opinionated on how SSL should be configured and the bundled default options include:
 
-- A proper PFS-enabled cipher suite
+- Both sides verify the certificate of the peer against the configured CA. A client without a certificate is refused.
 
-- Verification of the certificates of both the server and the client against the configured CA. The host name in the certificate is not checked
-  by default: any certificate from that CA is accepted. Use a CA that signs only the certificates of the cluster, or set
-  `server_name_indication` in `ssl_client_options` to a host name
-  that is in the certificate of every node.
+- The client does not check the host name in the certificate of the server. To check it, set `server_name_indication` in
+  `ssl_client_options` to a DNS name. The client then expects this name in the certificate of every server. This option has no effect on
+  how a server checks the certificates of clients.
 
-- Secure renegotiation
-
-- TLS 1.1/1.2 enforcement
+The TLS versions and the cipher suites are the defaults of Erlang/OTP.
 
 All of these settings can be found in `include/ssl.hrl` and overriden by redefining the necessary option in `ssl_client_options` and `ssl_server_options`. To actually use SSL support, you'll need to define in both `ssl_client_options` and `ssl_server_options`:
 
