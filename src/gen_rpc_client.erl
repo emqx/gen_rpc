@@ -68,8 +68,14 @@
 %%% ===================================================
 -spec start_link(node_or_tuple()) -> gen_server:startlink_ret().
 start_link(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
-    Name = {via, gen_rpc_registry, ?NAME(NodeOrTuple)},
-    case gen_server:start_link(Name, ?MODULE, {NodeOrTuple, report_connect_failure}, []) of
+    %% A previous dispatcher may have queued a start for the same destination.
+    case where_is(NodeOrTuple) of
+        undefined -> start_new_client(NodeOrTuple);
+        _Pid -> {error, {badrpc, name_in_use}}
+    end.
+
+start_new_client(NodeOrTuple) ->
+    case gen_server:start_link(?MODULE, {NodeOrTuple, register_on_success}, []) of
         {error, {shutdown, {connect_failed, Node, Driver, Port, Reason}}} ->
             maybe_log_connect_failure(Node, Driver, Port, Reason),
             {error, {badrpc, Reason}};
@@ -244,6 +250,16 @@ where_is(NodeOrTuple) ->
 %%% ===================================================
 %%% Behaviour callbacks
 %%% ===================================================
+%% A concurrent cast can use the registered PID before start_link/1 returns.
+init({Dest, register_on_success}) ->
+    case init({Dest, report_connect_failure}) of
+        {ok, _, _} = Ready ->
+            case gen_rpc_registry:register_name(?NAME(Dest), self()) of
+                yes -> Ready;
+                no -> {stop, {badrpc, name_in_use}}
+            end;
+        Failure -> Failure
+    end;
 %% A pre-upgrade start_link/1 expects init/1 to return the final badrpc reason.
 init({NodeOrTuple}) ->
     init({NodeOrTuple, legacy});
