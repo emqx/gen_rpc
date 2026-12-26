@@ -234,6 +234,10 @@ For multi-site deployments, a performant setup can be provisioned with edge `gen
 for node configuration management. The module should implement the `gen_rpc_external_source` behaviour which takes the `Node` as an argument and should return either `{Driver, Port}` (`Driver` being `tcp` or `ssl` and `Port` being the port the remote node's
 `gen_rpc`'s driver is listening in) or `{error, Reason}` (if the service is unavailable). To set it, change `client_config_per_node` from the default of `{internal, #{}}` to `{external, ModuleName}` where `ModuleName` is the module that implements the `gen_rpc_external_source` behaviour.
 
+Do not issue RPCs through `gen_rpc` from `get_config/1`, even for casts. The dispatcher waits
+for this callback during client startup. A nested RPC that needs a new connection, including
+the one being initialized, waits for the same dispatcher and blocks all new connections indefinitely.
+
 ## Build Targets
 
 `gen_rpc` bundles a `Makefile` that makes development straightforward.

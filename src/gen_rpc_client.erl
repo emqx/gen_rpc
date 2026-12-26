@@ -68,6 +68,13 @@
 %%% ===================================================
 -spec start_link(node_or_tuple()) -> gen_server:startlink_ret().
 start_link(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
+    %% A previous dispatcher may have queued a start for the same destination.
+    case where_is(NodeOrTuple) of
+        undefined -> start_new_client(NodeOrTuple);
+        _Pid -> {error, {badrpc, name_in_use}}
+    end.
+
+start_new_client(NodeOrTuple) ->
     case gen_server:start_link(?MODULE, {NodeOrTuple, register_on_success}, []) of
         {error, {shutdown, {connect_failed, Node, Driver, Port, Reason}}} ->
             maybe_log_connect_failure(Node, Driver, Port, Reason),

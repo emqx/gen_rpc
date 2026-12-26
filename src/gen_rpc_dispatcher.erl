@@ -89,17 +89,23 @@ terminate(_Reason, undefined) ->
     ok.
 
 start_client_once(Dest) ->
-    Key = {start_failure, Dest},
-    case get(Key) of
+    case get({start_failure, Dest}) of
         undefined ->
             ?tp(debug, gen_rpc_start_client, #{target => Dest}),
             case gen_rpc_client_sup:start_child(Dest) of
-                {error, _} = Error ->
-                    %% Only requests already ahead of this marker share the failure.
-                    put(Key, Error),
-                    self() ! {forget_failure, Dest},
-                    Error;
+                {error, _} = Error -> handle_start_error(Dest, Error);
                 Started -> Started
             end;
         Error -> Error
+    end.
+
+handle_start_error(Dest, Error) ->
+    case gen_rpc_registry:whereis_name({client, Dest}) of
+        undefined ->
+            %% Only requests already ahead of this marker share the failure.
+            put({start_failure, Dest}, Error),
+            self() ! {forget_failure, Dest},
+            Error;
+        Pid ->
+            {ok, Pid}
     end.
