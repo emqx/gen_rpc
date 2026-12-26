@@ -165,6 +165,55 @@ try_ordered_cast_start_failure(_Config) ->
 get_config(?MASTER) ->
     {error, simulated_start_failure}.
 
+concurrent_client_start_failure(_Config) ->
+    Dest = {?MASTER, 1},
+    Other = {?MASTER, 2},
+    Parent = self(),
+    Cast = fun(Target) ->
+        spawn_link(fun() ->
+            Parent ! {self(), gen_rpc:try_ordered_cast(Target, erlang, node, [])}
+        end)
+    end,
+    %% Hold the first connection in init until the other requests are queued.
+    {ok, Listener} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {packet, 4}, {active, false}]),
+    {ok, Port} = inet:port(Listener),
+    {ok, Original} = application:get_env(?APP, client_config_per_node),
+    ok = application:set_env(?APP, client_config_per_node, {internal, #{?MASTER => Port}}),
+    First = Cast(Dest),
+    {ok, Socket} = gen_tcp:accept(Listener, 5000),
+    ok = gen_tcp:close(Listener),
+    {ok, _} = gen_tcp:recv(Socket, 0, 5000),
+    ?assertEqual(undefined, gen_rpc_client:where_is(Dest)),
+    %% Any new connection attempt will now reach the real server.
+    ok = application:set_env(?APP, client_config_per_node, Original),
+    Second = Cast(Dest),
+    Independent = Cast(Other),
+    Third = Cast(Dest),
+    ok = snabbkaffe:retry(10, 200, fun() ->
+        {messages, Queue} = process_info(whereis(gen_rpc_dispatcher), messages),
+        Queued = [D || {'$gen_call', _, {start_client, D}} <- Queue],
+        ?assertEqual([Dest, Dest, Other], lists:sort(Queued))
+    end),
+    ok = gen_tcp:close(Socket),
+    Error = {error, {badtcp, closed}},
+    lists:foreach(fun({Pid, Expected}) ->
+        receive {Pid, Result} -> ?assertEqual(Expected, Result)
+        after 5000 -> ct:fail({missing_cast_result, Pid})
+        end
+    end, [{First, Error}, {Second, Error}, {Third, Error}, {Independent, ok}]),
+    ?assertEqual(undefined, gen_rpc_client:where_is(Dest)),
+    Ref = make_ref(),
+    ok = gen_rpc:try_ordered_cast(Dest, erlang, send, [self(), Ref]),
+    receive Ref -> ok after 5000 -> ct:fail(missing_retry_delivery) end.
+
+client_registration_conflict(_Config) ->
+    Dest = {?MASTER, ?FUNCTION_NAME},
+    ?MASTER = gen_rpc:call(Dest, erlang, node, []),
+    Client = gen_rpc_client:where_is(Dest),
+    ?assertEqual({error, {badrpc, name_in_use}}, gen_rpc_client_sup:start_child(Dest)),
+    ?assertEqual(Client, gen_rpc_client:where_is(Dest)),
+    ?MASTER = gen_rpc:call(Dest, erlang, node, []).
+
 keepalive_replaces_obsolete_callback(_Config) ->
     ok = application:set_env(?APP, keepalive_interval, 60),
     Destination = {?MASTER, ?FUNCTION_NAME},

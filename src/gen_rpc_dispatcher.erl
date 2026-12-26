@@ -52,14 +52,11 @@ init([]) ->
     ?tp(info, gen_rpc_dispatcher_start, #{}),
     {ok, undefined}.
 
-%% Simply launch a connection to a node through the appropriate
-%% supervisor. This is a serialization interface so that
 handle_call({start_client, NodeOrTuple}, _Caller, undefined) ->
     PidName = {client, NodeOrTuple},
     Reply = case gen_rpc_registry:whereis_name(PidName) of
         undefined ->
-            ?tp(debug, gen_rpc_start_client, #{target => NodeOrTuple}),
-            gen_rpc_client_sup:start_child(NodeOrTuple);
+            start_client_once(NodeOrTuple);
         Pid ->
             ?tp(debug, gen_rpc_client_already_stated, #{target => NodeOrTuple}),
             {ok, Pid}
@@ -76,6 +73,10 @@ handle_cast(Msg, undefined) ->
     ?log(error, "event=uknown_cast_received message=\"~p\" action=stopping", [Msg]),
     {stop, {unknown_cast, Msg}, undefined}.
 
+handle_info({forget_failure, Dest}, State) ->
+    erase({start_failure, Dest}),
+    {noreply, State};
+
 %% Catch-all for info - our protocol is strict so die!
 handle_info(Msg, undefined) ->
     ?log(error, "event=uknown_message_received message=\"~p\" action=stopping", [Msg]),
@@ -86,3 +87,19 @@ code_change(_OldVersion, undefined, _Extra) ->
 
 terminate(_Reason, undefined) ->
     ok.
+
+start_client_once(Dest) ->
+    Key = {start_failure, Dest},
+    case get(Key) of
+        undefined ->
+            ?tp(debug, gen_rpc_start_client, #{target => Dest}),
+            case gen_rpc_client_sup:start_child(Dest) of
+                {error, _} = Error ->
+                    %% Only requests already ahead of this marker share the failure.
+                    put(Key, Error),
+                    self() ! {forget_failure, Dest},
+                    Error;
+                Started -> Started
+            end;
+        Error -> Error
+    end.

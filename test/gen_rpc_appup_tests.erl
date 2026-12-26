@@ -21,17 +21,18 @@ appup_reloads_changed_modules_test() ->
 assert_block(<<".*">>, Actions) ->
     ?assertEqual([{restart_application, gen_rpc}], Actions);
 assert_block("3.0.6", Actions) ->
-    ?assertEqual([load_module(gen_rpc_client) | load_drivers()], Actions);
+    ?assertEqual([load_module(gen_rpc_dispatcher), load_client([]) | load_drivers()], Actions);
 assert_block(Vsn, Actions) ->
     %% Older clients must load the keepalive helper before migrating their callback.
-    Required = [load_module(gen_rpc_keepalive), load_client(), load_module(gen_rpc) | load_drivers()],
+    Required = [load_module(gen_rpc_keepalive), load_module(gen_rpc_dispatcher),
+                load_client([gen_rpc_keepalive]), load_module(gen_rpc) | load_drivers()],
     ?assertEqual([], Required -- Actions, Vsn).
 
 load_drivers() ->
     [load_module(gen_rpc_driver_ssl), load_module(gen_rpc_driver_tcp)].
 
-load_client() ->
-    {load_module, gen_rpc_client, brutal_purge, soft_purge, [gen_rpc_keepalive]}.
+load_client(Deps) ->
+    {load_module, gen_rpc_client, brutal_purge, soft_purge, Deps ++ [gen_rpc_dispatcher]}.
 
 load_module(Module) ->
     {load_module, Module, brutal_purge, soft_purge, []}.
