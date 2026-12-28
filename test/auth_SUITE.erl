@@ -226,7 +226,7 @@ t_client_connect_check(Config) ->
         ?assertEqual({ok, Client}, gen_rpc_client_sup:start_child({?SLAVE, allowed})),
         receive {checked, Client, ?SLAVE} -> ok after 1000 -> ct:fail(check_not_called) end,
         %% Changing the policy does not recheck an existing client.
-        ok = application:set_env(?APP, client_connect_check, {?MODULE, allow_visible}),
+        ok = application:set_env(?APP, client_connect_check, fun ?MODULE:allow_visible/1),
         ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, allowed}, erlang, node, [])),
         receive {checked, _, _} -> ct:fail(repeated_check) after 0 -> ok end,
         ?assertEqual({badrpc, connect_not_allowed}, gen_rpc:call(?SLAVE, erlang, node, [])),
@@ -263,7 +263,8 @@ t_client_connect_check_rejected(Config) ->
         fun(_) -> throw(true) end,
         fun(_) -> exit(true) end,
         fun(_) -> error(bad_check) end,
-        {?MODULE, missing_callback},
+        fun ?MODULE:missing_callback/1,
+        {erlang, is_atom},
         fun() -> true end,
         malformed
     ],

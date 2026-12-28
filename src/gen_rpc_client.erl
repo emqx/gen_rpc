@@ -301,8 +301,8 @@ check_and_register(Check, Node, Dest) ->
             {error, {badrpc, connect_not_allowed}}
     end.
 
-connect_allowed(Check, Node) ->
-    try run_connect_check(Check, Node) of
+connect_allowed(Check, Node) when is_function(Check, 1) ->
+    try Check(Node) of
         true ->
             true;
         false ->
@@ -315,14 +315,10 @@ connect_allowed(Check, Node) ->
         Class:Reason ->
             ?log(error, "client_connect_check_failed", #{node => Node, class => Class, reason => Reason}),
             false
-    end.
-
-run_connect_check({Module, Function}, Node) when is_atom(Module), is_atom(Function) ->
-    Module:Function(Node);
-run_connect_check(Fun, Node) when is_function(Fun, 1) ->
-    Fun(Node);
-run_connect_check(_, _) ->
-    error(invalid_client_connect_check).
+    end;
+connect_allowed(_, Node) ->
+    ?log(error, "client_connect_check_failed", #{node => Node, reason => invalid_client_connect_check}),
+    false.
 
 %% Handle async connection initialization
 handle_continue({connect, Node, Port, Key}, #state{driver_mod = DriverMod, driver = Driver} = State) ->

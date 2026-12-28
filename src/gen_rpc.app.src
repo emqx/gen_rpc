@@ -37,7 +37,7 @@
         {ssl_client_options, []},
         %% Default driver to use for outgoing connections
         {default_client_driver, tcp},
-        %% Optional {Module, Function} or unary fun. Only true permits a new connection.
+        %% Optional unary fun. Only true permits a new connection.
         {client_connect_check, disabled},
         %% Fine-graned driver/port control
         %% for each outgoing client connection

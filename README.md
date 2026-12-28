@@ -145,8 +145,8 @@ and pass them as the node list in the multi-node function.
   It should be either `tcp` or `ssl`.
 
 - `client_connect_check` (default `disabled`) lets the application decide which nodes a client can dial.
-  Set it to `{Module, Function}` in `sys.config`, or supply a unary function at runtime. Prefer the
-  module and function names for hot upgrades, since a local fun can refer to an old code version.
+  Supply a unary fun. For hot upgrades, prefer an external fun such as `fun my_app:allow_node/1`.
+  It calls the current version of the exported function.
 
   The callback receives the node atom, including for a keyed destination `{Node, Key}`. It runs once
   per new client after the driver and port lookup. Only a normal return of `true` permits the connection.
@@ -154,8 +154,8 @@ and pass them as the node list in the multi-node function.
   `{badrpc, connect_not_allowed}`. `cast` and `ordered_cast` still return `true`. `sbcast` lists the
   node as bad after `sbcast_receive_timeout`. Incoming and existing connections are unaffected.
 
-  For example, set `{client_connect_check, {my_app, allow_node}}` in the `gen_rpc` application
-  environment and export this function from `my_app` to allow a fixed list of nodes.
+  For example, set `{client_connect_check, fun my_app:allow_node/1}` under `gen_rpc` in
+  `sys.config` and export this function from `my_app` to allow a fixed list of nodes.
 
   ```erlang
   allow_node(Node) ->
