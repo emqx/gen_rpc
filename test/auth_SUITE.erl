@@ -201,7 +201,7 @@ closed_listener(_Config) ->
             ?assertNotEqual(OldServer, whereis(gen_rpc_server_ssl))
     end.
 
-t_require_dist_connection(Config) ->
+t_client_connect_check(Config) ->
     Driver = gen_rpc_test_helper:get_driver_from_config(Config),
     ok = gen_rpc_test_helper:start_master(Driver),
     %% Use a separate control channel so the peer can run without a dist connection.
@@ -215,16 +215,27 @@ t_require_dist_connection(Config) ->
         {ok, _} = peer:call(Peer, application, ensure_all_started, [?APP]),
         ?assertNot(lists:member(?SLAVE, nodes(connected))),
         ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, direct}, erlang, node, [])),
-        ok = application:set_env(?APP, require_dist_connection, true),
-        %% Only new clients need a distribution connection.
-        ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, direct}, erlang, node, [])),
-        ?assertEqual({badrpc, nodedown}, gen_rpc:call(?SLAVE, erlang, node, [])),
+        ok = application:unset_env(?APP, client_connect_check),
+        ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, unset}, erlang, node, [])),
+        %% A callback can allow direct connections without distribution.
+        Test = self(),
+        Allow = fun(Node) -> Test ! {checked, self(), Node}, Node =:= ?SLAVE end,
+        ok = application:set_env(?APP, client_connect_check, Allow),
+        ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, allowed}, erlang, node, [])),
+        Client = gen_rpc_client:where_is({?SLAVE, allowed}),
+        ?assertEqual({ok, Client}, gen_rpc_client_sup:start_child({?SLAVE, allowed})),
+        receive {checked, Client, ?SLAVE} -> ok after 1000 -> ct:fail(check_not_called) end,
+        %% Changing the policy does not recheck an existing client.
+        ok = application:set_env(?APP, client_connect_check, {?MODULE, allow_visible}),
+        ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, allowed}, erlang, node, [])),
+        receive {checked, _, _} -> ct:fail(repeated_check) after 0 -> ok end,
+        ?assertEqual({badrpc, connect_not_allowed}, gen_rpc:call(?SLAVE, erlang, node, [])),
         ?assertEqual(true, gen_rpc:ordered_cast({?SLAVE, cast}, erlang, node, [])),
         ?assertEqual(undefined, gen_rpc_client:where_is({?SLAVE, cast})),
         ?assertNot(lists:member(?SLAVE, nodes(connected))),
         true = net_kernel:hidden_connect_node(?SLAVE),
         Ref = gen_rpc:async_call({?SLAVE, key}, erlang, node, []),
-        ?assertEqual({badrpc, nodedown}, gen_rpc:yield(Ref)),
+        ?assertEqual({badrpc, connect_not_allowed}, gen_rpc:yield(Ref)),
         true = erlang:disconnect_node(?SLAVE),
         true = net_kernel:connect_node(?SLAVE),
         ?assertEqual(?SLAVE, gen_rpc:call({?SLAVE, key}, erlang, node, [])),
@@ -232,11 +243,38 @@ t_require_dist_connection(Config) ->
         ?assertEqual(?MASTER, gen_rpc:yield(gen_rpc:async_call(?MASTER, erlang, node, []))),
         %% Lose distribution during client configuration, before the socket opens.
         ok = application:set_env(?APP, client_config_per_node, {external, ?MODULE}),
-        ?assertEqual({badrpc, nodedown}, gen_rpc:call(?SLAVE, erlang, node, [])),
+        ?assertEqual({badrpc, connect_not_allowed}, gen_rpc:call(?SLAVE, erlang, node, [])),
         ?assertNot(lists:member(?SLAVE, nodes(connected)))
     after
         peer:stop(Peer)
     end.
+
+allow_visible(Node) ->
+    Node =:= node() orelse lists:member(Node, erlang:nodes()).
+
+t_client_connect_check_rejected(Config) ->
+    Driver = gen_rpc_test_helper:get_driver_from_config(Config),
+    ok = gen_rpc_test_helper:start_master(Driver),
+    {DriverMod, _, _} = gen_rpc_helper:get_client_driver_options(Driver),
+    meck:new(DriverMod, [passthrough]),
+    Checks = [
+        fun(_) -> false end,
+        fun(_) -> ok end,
+        fun(_) -> throw(true) end,
+        fun(_) -> exit(true) end,
+        fun(_) -> error(bad_check) end,
+        {?MODULE, missing_callback},
+        fun() -> true end,
+        malformed
+    ],
+    lists:foreach(fun(Check) ->
+        ok = application:set_env(?APP, client_connect_check, Check),
+        ?assertEqual({badrpc, connect_not_allowed}, gen_rpc:call(?SLAVE, erlang, node, []))
+    end, Checks),
+    ok = application:set_env(?APP, client_connect_check, fun(_) -> false end),
+    Ref = gen_rpc:async_call(?MASTER, erlang, node, []),
+    ?assertEqual({badrpc, connect_not_allowed}, gen_rpc:yield(Ref)),
+    ?assertNot(meck:called(DriverMod, connect, '_')).
 
 get_config(?SLAVE) ->
     true = erlang:disconnect_node(?SLAVE),

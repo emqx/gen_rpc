@@ -144,12 +144,28 @@ and pass them as the node list in the multi-node function.
 - `default_client_driver`: The default driver `gen_rpc` is going to use to connect to remote `gen_rpc` nodes.
   It should be either `tcp` or `ssl`.
 
-- `require_dist_connection` defaults to `false` so clients can connect directly without Erlang distribution.
-  When set to `true`, new outgoing connections are limited to `node()` and the visible peers in
-  `erlang:nodes()`. A call that needs a new connection to any other node returns `{badrpc, nodedown}`
-  without dialing. The check never starts distribution connections and leaves incoming and existing
-  connections unchanged. `cast` and `ordered_cast` still return `true` for a refused node.
-  `sbcast` lists the node as bad after `sbcast_receive_timeout`.
+- `client_connect_check` (default `disabled`) lets the application decide which nodes a client can dial.
+  Set it to `{Module, Function}` in `sys.config`, or supply a unary function at runtime. Prefer the
+  module and function names for hot upgrades, since a local fun can refer to an old code version.
+
+  The callback receives the node atom, including for a keyed destination `{Node, Key}`. It runs once
+  per new client after the driver and port lookup. Only a normal return of `true` permits the connection.
+  Any other result, exception or invalid callback refuses it. A refused call returns
+  `{badrpc, connect_not_allowed}`. `cast` and `ordered_cast` still return `true`. `sbcast` lists the
+  node as bad after `sbcast_receive_timeout`. Incoming and existing connections are unaffected.
+
+  For example, set `{client_connect_check, {my_app, allow_node}}` in the `gen_rpc` application
+  environment and export this function from `my_app` to allow a fixed list of nodes.
+
+  ```erlang
+  allow_node(Node) ->
+      Node =:= node() orelse lists:member(Node, ['east@host1', 'west@host2']).
+  ```
+
+  Synchronous calls to self bypass the client. Include the local node if you also use casts or
+  asynchronous calls to self. Keep the callback fast. It runs in the starting client and other
+  new clients wait for it. Do not call `gen_rpc` from the callback. A nested call can deadlock
+  and block all new clients. Do not leave messages in the client mailbox.
 
 - `client_config_per_node`: A map of `Node => {Driver, Port}` or `Node => Port` that instructs `gen_rpc` on the `Port`
   and/or `Driver` to use when connecting to a `Node`. If you prefer to use an external discovery service to map `Nodes`

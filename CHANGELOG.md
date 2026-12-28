@@ -4,7 +4,7 @@ Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
 ## 4.1.0
 
-- Add `require_dist_connection` to limit new outgoing connections to the local node and visible Erlang distribution peers. The option is off by default.
+- Add an optional `client_connect_check` callback. When configured, it must return `true` for the target node before a client can open an outgoing connection.
 
 ## 4.0.5
 
