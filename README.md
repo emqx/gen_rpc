@@ -157,12 +157,12 @@ and pass them as the node list in the multi-node function.
 - `authentication_timeout`: Timeout in **milliseconds** for the incoming TLS handshake and for authentication reads. Each uses the configured timeout separately.
   Used to protect against half-open connections in a DoS attack.
 
-- `cluster_secret`: A binary, or a string with characters up to 255 (default = `""`). When it is set, nodes authenticate with it instead
+- `cluster_secret`: A binary, or a string with characters up to 255 (default = `""`), of at least 16 bytes. When it is set, nodes authenticate with it instead
   of the Erlang cookie, and the names and the challenges of both nodes are part of the challenge response.
     - Set it to the same value on every node of the cluster. A node with `cluster_secret` and a node without it cannot connect to each other.
     - Use a long random value, for example the output of `openssl rand -base64 32`. A short or common value can be guessed offline from one
       handshake.
-    - `gen_rpc` does not start when the value is invalid.
+    - `gen_rpc` does not start when the value is invalid, for example shorter than 16 bytes.
     - A node whose secret is different, or not set, is reported as `invalid_cookie`, or its connection is closed.
     - A change applies to new connections only. Connections that are already open stay open. When the value is changed to an empty one,
       the node uses the Erlang cookie again.

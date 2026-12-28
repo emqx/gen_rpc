@@ -487,20 +487,26 @@ auth() ->
             {error, ?BADSECRET}
     end.
 
-%% The secret is a binary, or a flat list of bytes.
+%% The secret is a binary, or a flat list of bytes. It has at least
+%% ?MIN_CLUSTER_SECRET_SIZE bytes.
 -spec cluster_secret() -> {ok, secret() | undefined} | error.
 cluster_secret() ->
     case application:get_env(?APP, cluster_secret, undefined) of
         Unset when Unset =:= undefined; Unset =:= ""; Unset =:= <<>> ->
             {ok, undefined};
         Secret when is_binary(Secret) ->
-            {ok, Secret};
+            check_secret_size(Secret);
         Secret ->
             case is_byte_list(Secret) of
-                true -> {ok, list_to_binary(Secret)};
+                true -> check_secret_size(list_to_binary(Secret));
                 false -> error
             end
     end.
+
+check_secret_size(Secret) when byte_size(Secret) >= ?MIN_CLUSTER_SECRET_SIZE ->
+    {ok, Secret};
+check_secret_size(_Secret) ->
+    error.
 
 is_byte_list([Byte | Rest]) when is_integer(Byte), Byte >= 0, Byte =< 255 ->
     is_byte_list(Rest);

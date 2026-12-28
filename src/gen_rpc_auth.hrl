@@ -49,4 +49,7 @@
 %% effect in this mode.
 -define(BOUND_CHALLENGE_SIZE, 32).
 
+%% Smallest size of `cluster_secret'.
+-define(MIN_CLUSTER_SECRET_SIZE, 16).
+
 -endif.

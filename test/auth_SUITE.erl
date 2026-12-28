@@ -218,6 +218,8 @@ t_challenge_response_ok(Config) ->
                ?assertMatch([1, 2, 3, 4, 1, 2, 3, 4], ?projection(stage, Stages))
        end).
 
+-define(CLUSTER_SECRET, "test_cluster_secret").
+
 %% Both nodes have the same `cluster_secret'. The cookies are different, so
 %% the test fails if a node uses the cookie:
 t_cluster_secret_ok(Config) ->
@@ -225,7 +227,7 @@ t_cluster_secret_ok(Config) ->
     ?check_trace(
        #{timetrap => 5000},
        begin
-           ok = start_with_cluster_secrets(Driver, "secret", <<"secret">>),
+           ok = start_with_cluster_secrets(Driver, ?CLUSTER_SECRET, list_to_binary(?CLUSTER_SECRET)),
            ?assertEqual(?SLAVE, gen_rpc:call(?SLAVE, erlang, node, [])),
            ?assertEqual(?MASTER, rpc:call(?SLAVE, gen_rpc, call, [?MASTER, erlang, node, []]))
        end,
@@ -249,7 +251,7 @@ t_cluster_secret_mismatch(Config) ->
                  assert_call_refused(gen_rpc:call(?SLAVE, ?MODULE, canary, [])),
                  assert_call_refused(rpc:call(?SLAVE, gen_rpc, call, [?MASTER, ?MODULE, canary, []]))
          end,
-         [{"secret", "other"}, {"secret", ""}, {"", "secret"}]),
+         [{?CLUSTER_SECRET, "other_cluster_secret"}, {?CLUSTER_SECRET, ""}, {"", ?CLUSTER_SECRET}]),
        [ fun ?MODULE:prop_canary/1
        , fun ?MODULE:prop_no_fallback/1
        ]).
@@ -264,7 +266,7 @@ t_cluster_secret_invalid(Config) ->
            ok = application:set_env(?APP, cluster_secret, 123),
            ?assertMatch({error, {?APP, {invalid_cluster_secret, _}}},
                         application:ensure_all_started(?APP)),
-           ok = start_with_cluster_secrets(Driver, "secret", "secret"),
+           ok = start_with_cluster_secrets(Driver, ?CLUSTER_SECRET, ?CLUSTER_SECRET),
            ok = application:set_env(?APP, cluster_secret, 123),
            assert_call_error([{badrpc, invalid_cluster_secret}],
                              gen_rpc:call(?SLAVE, ?MODULE, canary, [])),

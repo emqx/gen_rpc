@@ -60,7 +60,8 @@
         {send_timeout, 5000},
         %% Secret for the authentication between nodes.
         %% When empty, the Erlang cookie is used.
-        %% When set, it must be set to the same value on every node.
+        %% When set, it must have at least 16 bytes, and the same value on
+        %% every node.
         {cluster_secret, ""},
         %% Authentication timeout
         {authentication_timeout, 5000},

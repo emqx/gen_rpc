@@ -368,20 +368,42 @@ auth_test_() ->
                   fun(Value) ->
                           Set(Value),
                           ?assertEqual(ok, gen_rpc_auth:check_config()),
-                          ?assertEqual({ok, {bound, <<"secret", 255>>}}, gen_rpc_auth:auth())
+                          ?assertEqual({ok, {bound, <<"cluster_secret_", 255>>}}, gen_rpc_auth:auth())
                   end,
-                  ["secret" ++ [255], <<"secret", 255>>])
+                  ["cluster_secret_" ++ [255], <<"cluster_secret_", 255>>])
         end},
-       {"any other value is an error, the cookie is not used",
+       {"a secret has at least 16 bytes",
         fun() ->
+                Secret = fun(Size) -> binary:copy(<<"s">>, Size) end,
+                lists:foreach(
+                  fun(Value) ->
+                          Set(Value),
+                          ?assertEqual(ok, gen_rpc_auth:check_config()),
+                          ?assertEqual({ok, {bound, Secret(16)}}, gen_rpc_auth:auth())
+                  end,
+                  [Secret(16), binary_to_list(Secret(16))]),
                 lists:foreach(
                   fun(Value) ->
                           Set(Value),
                           ?assertEqual({error, invalid_cluster_secret}, gen_rpc_auth:check_config()),
                           ?assertEqual({error, ?BADSECRET}, gen_rpc_auth:auth())
                   end,
-                  [ secret, 42, {secret, "x"}, #{}, <<1:1>>, fun() -> "secret" end
-                  , [256], [-1], ["sec", "ret"], [""], [<<>>], [<<"secret">>], [$a | $b]
+                  [Secret(1), Secret(15), binary_to_list(Secret(1)), binary_to_list(Secret(15))])
+        end},
+       {"any other value is an error, the cookie is not used",
+        fun() ->
+                %% Long enough, so the size is not the reason for the error:
+                Long = ?TEST_SECRET,
+                Chars = binary_to_list(Long),
+                lists:foreach(
+                  fun(Value) ->
+                          Set(Value),
+                          ?assertEqual({error, invalid_cluster_secret}, gen_rpc_auth:check_config()),
+                          ?assertEqual({error, ?BADSECRET}, gen_rpc_auth:auth())
+                  end,
+                  [ test_cluster_secret, 42, {secret, Long}, #{}, <<Long/binary, 1:1>>
+                  , fun() -> Long end, Chars ++ [256], Chars ++ [-1], [Chars, Chars]
+                  , [""], [<<>>], [Long], Chars ++ $a
                   ])
         end} ]}.
 
