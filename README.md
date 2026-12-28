@@ -144,6 +144,13 @@ and pass them as the node list in the multi-node function.
 - `default_client_driver`: The default driver `gen_rpc` is going to use to connect to remote `gen_rpc` nodes.
   It should be either `tcp` or `ssl`.
 
+- `require_dist_connection` defaults to `false` so clients can connect directly without Erlang distribution.
+  When set to `true`, new outgoing connections are limited to `node()` and the visible peers in
+  `erlang:nodes()`. A call that needs a new connection to any other node returns `{badrpc, nodedown}`
+  without dialing. The check never starts distribution connections and leaves incoming and existing
+  connections unchanged. `cast` and `ordered_cast` still return `true` for a refused node.
+  `sbcast` lists the node as bad after `sbcast_receive_timeout`.
+
 - `client_config_per_node`: A map of `Node => {Driver, Port}` or `Node => Port` that instructs `gen_rpc` on the `Port`
   and/or `Driver` to use when connecting to a `Node`. If you prefer to use an external discovery service to map `Nodes`
   to `{Driver, Port}` tuples, instead of the map, you'll need to define a `{Module, Function}` tuple instead with a function

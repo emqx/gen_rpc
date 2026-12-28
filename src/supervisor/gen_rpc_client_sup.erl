@@ -39,6 +39,8 @@ start_child(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
     case supervisor:start_child(?MODULE, [NodeOrTuple]) of
         {error, {already_started, CPid}} ->
             {ok, CPid};
+        {error, {shutdown, {badrpc, _} = Reason}} ->
+            {error, Reason};
         {error, OtherError} ->
             {error, OtherError};
         {ok, Pid} ->

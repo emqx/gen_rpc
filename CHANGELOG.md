@@ -2,6 +2,10 @@
 
 Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
+## 4.1.0
+
+- Add `require_dist_connection` to limit new outgoing connections to the local node and visible Erlang distribution peers. The option is off by default.
+
 ## 4.0.5
 
 - Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.

@@ -37,6 +37,8 @@
         {ssl_client_options, []},
         %% Default driver to use for outgoing connections
         {default_client_driver, tcp},
+        %% Only open clients to this node or visible Erlang distribution peers
+        {require_dist_connection, false},
         %% Fine-graned driver/port control
         %% for each outgoing client connection
         %% The internal implementation expects

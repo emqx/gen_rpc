@@ -65,7 +65,28 @@
 %%% ===================================================
 -spec start_link(node_or_tuple()) -> {ok, pid()} | {error, any()}.
 start_link(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
-    gen_server:start_link({via, gen_rpc_registry, ?NAME(NodeOrTuple)}, ?MODULE, {NodeOrTuple}, []).
+    %% Reject before registering the client so callers get a synchronous error.
+    case check_dist_connection(NodeOrTuple) of
+        ok ->
+            gen_server:start_link({via, gen_rpc_registry, ?NAME(NodeOrTuple)}, ?MODULE, {NodeOrTuple}, []);
+        {error, _} = Error ->
+            Error
+    end.
+
+-spec check_dist_connection(node_or_tuple()) -> ok | {error, {badrpc, nodedown}}.
+check_dist_connection({Node, _Key}) ->
+    check_dist_connection(Node);
+check_dist_connection(Node) when Node =:= node() ->
+    ok;
+check_dist_connection(Node) ->
+    Required = application:get_env(?APP, require_dist_connection, false),
+    case Required =:= false orelse lists:member(Node, erlang:nodes()) of
+        true ->
+            ok;
+        false ->
+            ?log(debug, "client_connection_refused", #{node => Node, reason => nodedown}),
+            {error, {badrpc, nodedown}}
+    end.
 
 -spec stop(node_or_tuple()) -> ok.
 stop(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
@@ -269,8 +290,12 @@ init({NodeOrTuple}) ->
                                   driver_error=DriverError,
                                   max_batch_size=MaxBatchSize,
                                   keepalive=undefined},
-            %% Return immediately, connection happens in handle_continue
-            {ok, InitialState, {continue, {connect, Node, Port, Key}}}
+            %% An external configuration lookup can block while distribution
+            %% disconnects. Recheck before acknowledging startup to the caller.
+            case check_dist_connection(Node) of
+                ok -> {ok, InitialState, {continue, {connect, Node, Port, Key}}};
+                {error, Error} -> {stop, {shutdown, Error}}
+            end
     end.
 
 %% Handle async connection initialization
