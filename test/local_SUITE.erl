@@ -162,6 +162,51 @@ try_ordered_cast_start_failure(_Config) ->
     undefined = gen_rpc_client:where_is({?MASTER, Key}),
     true = gen_rpc:ordered_cast({?MASTER, Key}, os, timestamp, []).
 
+queued_cast_on_closed_socket(_Config) ->
+    Dest = {?MASTER, ?FUNCTION_NAME},
+    ?MASTER = gen_rpc:call(Dest, erlang, node, []),
+    Client = gen_rpc_client:where_is(Dest),
+    Monitor = monitor(process, Client),
+    {state, Socket, tcp, _, _, _, _, _} = sys:get_state(Client),
+    %% Queue the cast ahead of any notification that the socket has closed.
+    ok = sys:suspend(Client),
+    try
+        ok = gen_rpc:try_ordered_cast(Dest, erlang, node, []),
+        ok = gen_tcp:close(Socket)
+    after
+        ok = sys:resume(Client)
+    end,
+    receive
+        {'DOWN', Monitor, process, Client, Reason} ->
+            ?assertEqual({shutdown, {badtcp, {set_send_timeout, einval}}}, Reason)
+    after 5000 -> ct:fail(client_still_running)
+    end,
+    ok = snabbkaffe:retry(10, 200, fun() ->
+        ?assertEqual(undefined, gen_rpc_client:where_is(Dest))
+    end),
+    Ref = make_ref(),
+    ok = gen_rpc:try_ordered_cast(Dest, erlang, send, [self(), Ref]),
+    receive Ref -> ok after 5000 -> ct:fail(missing_delivery_after_reconnect) end.
+
+set_send_timeout_failure(_Config) ->
+    Call = {?MASTER, call},
+    Async = {?MASTER, async_call},
+    ?MASTER = gen_rpc:call(Call, erlang, node, []),
+    ?MASTER = gen_rpc:call(Async, erlang, node, []),
+    ok = meck:new(gen_rpc_driver_tcp, [passthrough]),
+    try
+        ok = meck:expect(gen_rpc_driver_tcp, set_send_timeout, 2, {error, enotconn}),
+        Error = {badtcp, {set_send_timeout, enotconn}},
+        ?assertEqual(Error, gen_rpc:call(Call, erlang, node, [])),
+        Key = gen_rpc:async_call(Async, erlang, node, []),
+        ?assertEqual({value, Error}, gen_rpc:nb_yield(Key, 5000)),
+        ?assertEqual({error, Error}, gen_rpc:try_ordered_cast({?MASTER, new}, erlang, node, [])),
+        ?assertNot(meck:called(gen_rpc_driver_tcp, send, ['_', '_'])),
+        ?assertNot(meck:called(gen_rpc_driver_tcp, send_async, ['_', '_']))
+    after
+        meck:unload(gen_rpc_driver_tcp)
+    end.
+
 get_config(?MASTER) ->
     {error, simulated_start_failure}.
 

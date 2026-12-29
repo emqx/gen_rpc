@@ -140,10 +140,9 @@ get_peer(Socket) when is_port(Socket) ->
 set_controlling_process(Socket, Pid) when is_port(Socket), is_pid(Pid) ->
     gen_tcp:controlling_process(Socket, Pid).
 
--spec set_send_timeout(port(), timeout() | undefined) -> ok.
+-spec set_send_timeout(port(), timeout() | undefined) -> ok | {error, term()}.
 set_send_timeout(Socket, SendTimeout) when is_port(Socket) ->
-    ok = inet:setopts(Socket, [{send_timeout, gen_rpc_helper:get_send_timeout(SendTimeout)}]),
-    ok.
+    inet:setopts(Socket, [{send_timeout, gen_rpc_helper:get_send_timeout(SendTimeout)}]).
 
 -spec set_acceptor_opts(port()) -> ok.
 set_acceptor_opts(Socket) when is_port(Socket) ->

@@ -125,10 +125,9 @@ get_peer(Socket) when is_tuple(Socket) ->
 set_controlling_process(Socket, Pid) when is_tuple(Socket), is_pid(Pid) ->
     ssl:controlling_process(Socket, Pid).
 
--spec set_send_timeout(ssl:sslsocket(), timeout() | undefined) -> ok.
+-spec set_send_timeout(ssl:sslsocket(), timeout() | undefined) -> ok | {error, term()}.
 set_send_timeout(Socket, SendTimeout) when is_tuple(Socket) ->
-    ok = ssl:setopts(Socket, [{send_timeout, gen_rpc_helper:get_send_timeout(SendTimeout)}]),
-    ok.
+    ssl:setopts(Socket, [{send_timeout, gen_rpc_helper:get_send_timeout(SendTimeout)}]).
 
 -spec set_acceptor_opts(ssl:sslsocket()) -> ok.
 set_acceptor_opts(Socket) when is_tuple(Socket) ->

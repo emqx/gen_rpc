@@ -27,7 +27,7 @@
 
 -callback set_controlling_process(term(), pid()) -> ok | {error, term()}.
 
--callback set_send_timeout(term(), timeout() | undefined) -> ok.
+-callback set_send_timeout(term(), timeout() | undefined) -> ok | {error, term()}.
 
 -callback set_acceptor_opts(term()) -> ok.
 
