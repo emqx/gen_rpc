@@ -309,12 +309,11 @@ handle_call({{call,_M,_F,_A} = PacketTuple, SendTimeout}, Caller, #state{socket=
     Packet = erlang:term_to_binary({PacketTuple, Caller}),
     ?log(debug, "message=call event=constructing_call_term driver=~s socket=\"~s\" caller=\"~p\"",
          [Driver, gen_rpc_helper:socket_to_string(Socket), Caller]),
-    ok = DriverMod:set_send_timeout(Socket, SendTimeout),
-    case DriverMod:send(Socket, Packet) of
+    case send_packet(State, send, Packet, SendTimeout) of
         {error, Reason} ->
             ?log(error, "message=call event=transmission_failed driver=~s socket=\"~s\" caller=\"~p\" reason=\"~p\"",
                  [Driver, gen_rpc_helper:socket_to_string(Socket), Caller, Reason]),
-            {stop, Reason, Reason, State};
+            {stop, {shutdown, Reason}, Reason, State};
         ok ->
             ?log(debug, "message=call event=transmission_succeeded driver=~s socket=\"~s\" caller=\"~p\"",
                  [Driver, gen_rpc_helper:socket_to_string(Socket), Caller]),
@@ -334,12 +333,12 @@ handle_cast({{async_call,_M,_F,_A} = PacketTuple, Caller, Ref}, #state{socket=So
     Packet = erlang:term_to_binary({PacketTuple, {Caller,Ref}}),
     ?log(debug, "message=async_call event=constructing_async_call_term socket=\"~s\" worker_pid=\"~p\" async_call_ref=\"~p\"",
          [gen_rpc_helper:socket_to_string(Socket), Caller, Ref]),
-    ok = DriverMod:set_send_timeout(Socket, undefined),
-    case DriverMod:send_async(Socket, Packet) of
+    case send_packet(State, send_async, Packet, undefined) of
         {error, Reason} ->
             ?log(error, "message=async_call event=transmission_failed driver=~s socket=\"~s\" worker_pid=\"~p\" call_ref=\"~p\" reason=\"~p\"",
                  [Driver, gen_rpc_helper:socket_to_string(Socket), Caller, Ref, Reason]),
-            {stop, Reason, Reason, State};
+            Caller ! {self(), Ref, async_call, Reason},
+            {stop, {shutdown, Reason}, State};
         ok ->
             ?log(debug, "message=async_call event=transmission_succeeded driver=~s socket=\"~s\" worker_pid=\"~p\" call_ref=\"~p\"",
                  [Driver, gen_rpc_helper:socket_to_string(Socket), Caller, Ref]),
@@ -448,6 +447,12 @@ terminate(_Reason, #state{keepalive=KeepAlive}) ->
 %%% ===================================================
 %%% Private functions
 %%% ===================================================
+send_packet(#state{socket=Socket, driver_mod=DriverMod}, Send, Packet, SendTimeout) ->
+    case DriverMod:set_send_timeout(Socket, SendTimeout) of
+        ok -> DriverMod:Send(Socket, Packet);
+        {error, Reason} -> {error, {badtcp, {set_send_timeout, Reason}}}
+    end.
+
 send_cast(PacketTuple, #state{socket=Socket, driver=Driver, driver_mod=DriverMod} = State, SendTimeout, Activate) ->
     ?tp(gen_rpc_send_packet, #{ packet  => PacketTuple
                               , timeout => SendTimeout
@@ -455,8 +460,7 @@ send_cast(PacketTuple, #state{socket=Socket, driver=Driver, driver_mod=DriverMod
                               , socket  => gen_rpc_helper:socket_to_string(Socket)
                               }),
     Packet = erlang:term_to_binary(PacketTuple),
-    ok = DriverMod:set_send_timeout(Socket, SendTimeout),
-    case DriverMod:send_async(Socket, Packet) of
+    case send_packet(State, send_async, Packet, SendTimeout) of
         {error, Reason} ->
             ?tp(error, gen_rpc_error, #{ error  => transmission_failed
                                        , packet => cast
@@ -464,7 +468,7 @@ send_cast(PacketTuple, #state{socket=Socket, driver=Driver, driver_mod=DriverMod
                                        , driver => Driver
                                        , reason => Reason
                                        }),
-            {stop, Reason, State};
+            {stop, {shutdown, Reason}, State};
         ok ->
             ok = case Activate of
                      true -> DriverMod:activate_socket(Socket);
@@ -485,12 +489,11 @@ stat_fun(DriverMod, Socket) ->
 
 send_ping(#state{socket=Socket, driver=Driver, driver_mod=DriverMod} = State) ->
     Packet = erlang:term_to_binary(ping),
-    ok = DriverMod:set_send_timeout(Socket, undefined),
-    case DriverMod:send(Socket, Packet) of
+    case send_packet(State, send, Packet, undefined) of
         {error, Reason} ->
             ?log(error, "message=ping event=transmission_failed driver=~s socket=\"~s\" reason=\"~p\"",
                  [Driver, gen_rpc_helper:socket_to_string(Socket), Reason]),
-            {stop, Reason, State};
+            {stop, {shutdown, Reason}, State};
         ok ->
             ?log(debug, "message=ping event=transmission_succeeded driver=~s socket=\"~s\"",
                  [Driver, gen_rpc_helper:socket_to_string(Socket)]),

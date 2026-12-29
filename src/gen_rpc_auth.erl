@@ -83,7 +83,9 @@ connect_with_auth(Driver, Node, Port) ->
 
 -spec authenticate_client(module(), term(), tuple()) -> ok | {error, auth_error()}.
 authenticate_client(Driver, Socket, Peer) ->
-    ok = Driver:set_send_timeout(Socket, gen_rpc_helper:get_send_timeout(undefined)),
+    with_send_timeout(Driver, Socket, fun(D, S) -> receive_challenge(D, S, Peer) end).
+
+receive_challenge(Driver, Socket, Peer) ->
     RecvTimeout = gen_rpc_helper:get_authentication_timeout(),
     Fallback = insecure_fallback_allowed(),
     case Driver:recv(Socket, 0, RecvTimeout) of
@@ -299,8 +301,7 @@ send(Driver, Socket, Packet, Meta) ->
 connect_with_auth(Driver, Node, Port, Fun) ->
     case Driver:connect(Node, Port) of
         {ok, Socket} ->
-            ok = Driver:set_send_timeout(Socket, gen_rpc_helper:get_send_timeout(undefined)),
-            case Fun(Driver, Socket) of
+            case with_send_timeout(Driver, Socket, Fun) of
                 ok ->
                     {ok, Socket};
                 Err ->
@@ -309,6 +310,12 @@ connect_with_auth(Driver, Node, Port, Fun) ->
             end;
         {error, {_Class, Reason}} ->
             {unreachable, Reason}
+    end.
+
+with_send_timeout(Driver, Socket, Authenticate) ->
+    case Driver:set_send_timeout(Socket, undefined) of
+        ok -> Authenticate(Driver, Socket);
+        {error, Reason} -> {error, {badtcp, {set_send_timeout, Reason}}}
     end.
 
 %%================================================================================
