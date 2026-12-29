@@ -65,7 +65,16 @@
 %%% ===================================================
 -spec start_link(node_or_tuple()) -> {ok, pid()} | {error, any()}.
 start_link(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
-    gen_server:start_link({via, gen_rpc_registry, ?NAME(NodeOrTuple)}, ?MODULE, {NodeOrTuple}, []).
+    case application:get_env(?APP, client_connect_check, disabled) of
+        disabled ->
+            gen_server:start_link({via, gen_rpc_registry, ?NAME(NodeOrTuple)}, ?MODULE, {NodeOrTuple}, []);
+        Check ->
+            %% Keep the client out of the registry until the check succeeds.
+            case where_is(NodeOrTuple) of
+                undefined -> gen_server:start_link(?MODULE, {NodeOrTuple, Check}, []);
+                Pid -> {error, {already_started, Pid}}
+            end
+    end.
 
 -spec stop(node_or_tuple()) -> ok.
 stop(NodeOrTuple) when ?is_node_or_tuple(NodeOrTuple) ->
@@ -239,6 +248,8 @@ where_is(NodeOrTuple) ->
 %%% Behaviour callbacks
 %%% ===================================================
 init({NodeOrTuple}) ->
+    init({NodeOrTuple, disabled});
+init({NodeOrTuple, Check}) ->
     %% Set process label for OTP >= 27
     ok = set_process_label_if_supported({?MODULE, NodeOrTuple}),
     {Node, Key} = case is_atom(NodeOrTuple) of
@@ -269,9 +280,45 @@ init({NodeOrTuple}) ->
                                   driver_error=DriverError,
                                   max_batch_size=MaxBatchSize,
                                   keepalive=undefined},
-            %% Return immediately, connection happens in handle_continue
-            {ok, InitialState, {continue, {connect, Node, Port, Key}}}
+            %% Run the check after the external lookup and before startup succeeds.
+            case check_and_register(Check, Node, NodeOrTuple) of
+                ok -> {ok, InitialState, {continue, {connect, Node, Port, Key}}};
+                {error, Error} -> {stop, {shutdown, Error}}
+            end
     end.
+
+%% Without a check, gen_server has already registered the client via gen_rpc_registry.
+check_and_register(disabled, _Node, _Dest) ->
+    ok;
+check_and_register(Check, Node, Dest) ->
+    case connect_allowed(Check, Node) of
+        true ->
+            case gen_rpc_registry:register_name(?NAME(Dest), self()) of
+                yes -> ok;
+                no -> {error, {badrpc, name_in_use}}
+            end;
+        false ->
+            {error, {badrpc, connect_not_allowed}}
+    end.
+
+connect_allowed(Check, Node) when is_function(Check, 1) ->
+    try Check(Node) of
+        true ->
+            true;
+        false ->
+            ?log(debug, "client_connection_refused", #{node => Node}),
+            false;
+        _ ->
+            ?log(error, "client_connect_check_failed", #{node => Node, reason => invalid_return_value}),
+            false
+    catch
+        Class:Reason ->
+            ?log(error, "client_connect_check_failed", #{node => Node, class => Class, reason => Reason}),
+            false
+    end;
+connect_allowed(_, Node) ->
+    ?log(error, "client_connect_check_failed", #{node => Node, reason => invalid_client_connect_check}),
+    false.
 
 %% Handle async connection initialization
 handle_continue({connect, Node, Port, Key}, #state{driver_mod = DriverMod, driver = Driver} = State) ->

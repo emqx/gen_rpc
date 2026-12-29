@@ -2,6 +2,10 @@
 
 Below is a non-exhaustive list of changes between `gen_rpc` versions.
 
+## 4.1.0
+
+- Add an optional `client_connect_check` callback. When configured, it must return `true` for the target node before a client can open an outgoing connection.
+
 ## 4.0.5
 
 - Run each incoming TLS handshake in its acceptor with the authentication timeout. Keep the listener running on connection errors.

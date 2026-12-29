@@ -144,6 +144,29 @@ and pass them as the node list in the multi-node function.
 - `default_client_driver`: The default driver `gen_rpc` is going to use to connect to remote `gen_rpc` nodes.
   It should be either `tcp` or `ssl`.
 
+- `client_connect_check` (default `disabled`) lets the application decide which nodes a client can dial.
+  Supply a unary fun. For hot upgrades, prefer an external fun such as `fun my_app:allow_node/1`.
+  It calls the current version of the exported function.
+
+  The callback receives the node atom, including for a keyed destination `{Node, Key}`. It runs once
+  per new client after the driver and port lookup. Only a normal return of `true` permits the connection.
+  Any other result, exception or invalid callback refuses it. A refused call returns
+  `{badrpc, connect_not_allowed}`. `cast` and `ordered_cast` still return `true`. `sbcast` lists the
+  node as bad after `sbcast_receive_timeout`. Incoming and existing connections are unaffected.
+
+  For example, set `{client_connect_check, fun my_app:allow_node/1}` under `gen_rpc` in
+  `sys.config` and export this function from `my_app` to allow a fixed list of nodes.
+
+  ```erlang
+  allow_node(Node) ->
+      Node =:= node() orelse lists:member(Node, ['east@host1', 'west@host2']).
+  ```
+
+  Synchronous calls to self bypass the client. Include the local node if you also use casts or
+  asynchronous calls to self. Keep the callback fast. It runs in the starting client and other
+  new clients wait for it. Do not call `gen_rpc` from the callback. A nested call can deadlock
+  and block all new clients. Do not leave messages in the client mailbox.
+
 - `client_config_per_node`: A map of `Node => {Driver, Port}` or `Node => Port` that instructs `gen_rpc` on the `Port`
   and/or `Driver` to use when connecting to a `Node`. If you prefer to use an external discovery service to map `Nodes`
   to `{Driver, Port}` tuples, instead of the map, you'll need to define a `{Module, Function}` tuple instead with a function
